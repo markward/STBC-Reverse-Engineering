@@ -34,7 +34,7 @@ evidence:
     address: 0x005652a0
     function: RepairSubsystem__Update
     confidence: high
-    note: "Reads g_IsHost (0x97FA89) and g_IsMultiplayer (0x97FA8A); see decompile."
+    note: "Reads GameLive (0x97FA89) and IsHost (0x97FA8A). [E1 2026-07-13: these were previously mislabelled g_IsHost / g_IsMultiplayer respectively. The gate reads: single-player OR host simulates; MP clients return early.] [E2: function body is Ghidra-only, absent from reference/decompiled.]"
   - claim: "Repair rate formula: rawRepair = MaxRepairPoints * conditionPct * dt; divisor = min(queueCount, NumRepairTeams); perSub = rawRepair / divisor; actualGain = perSub / RepairComplexity"
     address: 0x005652a0
     function: RepairSubsystem__Update
@@ -89,11 +89,11 @@ evidence:
     function: RepairSubsystem__HandleRepairCannotBeCompleted
     confidence: high
     note: "Created this pass."
-  - claim: "HandleAddToRepairList at 0x00565b30 (27 bytes) — SP-only gate"
+  - claim: "HandleAddToRepairList at 0x00565b30 (27 bytes) — CLIENT-side apply gate: it early-returns when IsHost != 0, so it runs on CLIENTS and returns immediately on the host. NOT an SP-only gate (that label was an artifact of the DAT_0097FA8A mislabel)."
     address: 0x00565b30
     function: RepairSubsystem__HandleAddToRepairList
     confidence: high
-    note: "Created this pass. Returns early if g_IsMultiplayer != 0."
+    note: "Created this pass. Returns early if IsHost (0x97FA8A) != 0 — i.e. this local handler is the NON-HOST path. [E1 2026-07-13: 0x97FA8A was previously mislabelled g_IsMultiplayer.]"
   - claim: "HandleIncreasePriority at 0x00565b50 (383 bytes) — binary toggle (head <-> tail) based on IsBeingRepaired"
     address: 0x00565b50
     function: RepairSubsystem__HandleIncreasePriority
@@ -181,6 +181,17 @@ companions:
 
 # Repair System — Complete Reverse Engineering
 
+> [!CAUTION]
+> **v5.1 re-audit 2026-07-13 — 1 correction, 2 evidence-scope caveats. Re-verified against `reference/decompiled/05_game_mission.c` (the repair functions live there, not `03_game_objects.c`).**
+>
+> - **E1 (flag-name cascade — labels wrong, conclusions SURVIVE):** This doc calls `0x0097FA89` "g_IsHost" and `0x0097FA8A` "g_IsMultiplayer". Both are **inverted**. Binary truth: **`0x0097FA89` = GameLive**, **`0x0097FA8A` = IsHost** (anchored in `MultiplayerGame_Ctor` @ 0x0069E590; see the CLAUDE.md corrected table). **⚠️ RETRACTED 2026-07-14: this reassurance was FALSE.** The sentence here used to read *"every behavioural claim in this doc still holds once relabelled, because the gates happen to be conjunctions that mean the same thing either way."* **Three sections written under the old labels reached the OPPOSITE of the truth** and are corrected in this revision: "Client-side mirror behavior" (clients were said to run the repair tick — they skip it entirely), the closing paragraph of "Host-side wire emission", and OQ2 (opcode 0x0B was called possible "dead code in MP" — its receive path is provably live). This is the exact "names-only, behavior is fine" fallacy that the cascade sweep exists to kill. **Do not assume a section survived the rename — re-derive it.** Re-derivations are given in [§ E1](#e1--flag-name-cascade-corrected-2026-07-13). **Do not copy the old flag names into new work.**
+> - **E2 (evidence scope):** `RepairSubsystem::Update` (0x005652A0) and `RepairSubsystem::SetPlayer` (0x00565220) are **absent from `reference/decompiled/`** — the corpus jumps straight from 0x005651C0 to 0x00565520. Everything this doc says about the **repair rate formula, the two-pass loop, the destroyed-skip, and the three event post-sites** rests on the 2026-05-28 Ghidra session (where those bodies were created by hand), and **cannot be re-verified from the checked-in decompiled corpus.** Those claims are re-flagged `confidence: high (Ghidra-only)` rather than byte-confirmable here. Everything else below WAS re-confirmed against the corpus this pass.
+> - **E4 (CORRECTION — "SP-only gate" is wrong; it is the CLIENT gate):** `HandleAddToRepairList` (0x00565B30) early-returns on `0x0097FA8A != 0`. That byte is **IsHost**, so the handler returns on the **host** and runs on **clients**. It is the **client-side apply path**: it takes a host-announced `ET_ADD_TO_REPAIR_LIST` off the wire and adds the subsystem to the client's local queue. Calling it a "singleplayer-only gate" was an artifact of the inverted flag names, and it made the Collision→Repair chain's step 8 incoherent (the old text had the gate *blocking* the client and then hand-waved that the add happened anyway). See [§ E4](#e4--handleaddtorepairlist-is-the-client-apply-path-corrected).
+> - **E5 (Ghidra symbol trap):** `reference/decompiled/05_game_mission.c` auto-names **0x00565D40** as `RepairSubsystem_HandleHitEvent`. **That name is wrong.** The body at 0x00565D40 is plainly `RegisterHandlers` (it makes seven `FUN_006DA130`/`FUN_006DA160` registration calls). `HandleHitEvent` is at **0x005658D0**, as this doc already stated. Do not trust that corpus symbol. This pass **independently re-confirmed** the doc's entire RegisterHandlers table and all 3 RegisterEventTypes bindings against that body — see [§ Event Handler Registration](#event-handler-registration).
+> - **E3 (confirmed this pass, unchanged):** ctor (0x00565090) → calls `FUN_00562240`, so `RepairSubsystem : PoweredSubsystem` ✓; instance size **0xC0** ✓ (matches the 0xC0 allocation in `Ship_SetupProperties` case 0x813F); the +0xA8..+0xBC queue fields and pool-growth = 2 ✓; `AddSubsystem` (0x00565520) duplicate-walk, `condition > 0.0` gate at `subsystem+0x30`, and tail-insert ✓; `IsBeingRepaired` (0x00565890) walking the first `NumRepairTeams` nodes from the head ✓.
+
+---
+
 > [!NOTE]
 > **v5-validated 2026-05-28 — 3 corrections + 2 clarifications.**
 > Validated against current stbc.exe Ghidra import per [v5-evidence-header.md](../guides/v5-evidence-header.md).
@@ -202,6 +213,35 @@ Consolidates findings from:
 - [repair-event-object-ids.md](repair-event-object-ids.md) — TGObject ID assignment, event serialization chain
 - [pythonevent-wire-format.md](../protocol/pythonevent-wire-format.md) — PythonEvent (opcode 0x06) wire format, 3 event classes
 - [combat-mechanics-re.md](combat-mechanics-re.md) — Repair summary in consolidated combat doc
+
+---
+
+## E1 — Flag-name cascade (CORRECTED 2026-07-13)
+
+Two global bytes gate the repair system. This doc previously used **inverted** names for both.
+
+| Address | Correct name | Meaning | Name used elsewhere in this doc (WRONG) |
+|---|---|---|---|
+| **0x0097FA89** | **GameLive** | 1 = a multiplayer game is running; 0 = single-player / menu | ~~g_IsHost~~ |
+| **0x0097FA8A** | **IsHost** | 1 = host (with-player or dedicated); 0 = client. **Single-player defaults to 1.** | ~~g_IsMultiplayer~~ |
+
+Re-derivation of the three gates that matter:
+
+**1. `RepairSubsystem::Update` (0x005652A0) — who simulates repair.** The raw comparisons are `if (DAT_0097fa89 == 0) goto do_repair; if (DAT_0097fa89 != 1 || !DAT_0097fa8a) return;`. Relabelled: *"if not in a live game, repair (single-player). Otherwise repair only if we are the host."*
+
+| Context | GameLive | IsHost | Runs repair? |
+|---|---|---|---|
+| Single-player | 0 | 1 | **YES** (via the first branch) |
+| MP host / dedicated server | 1 | 1 | **YES** |
+| **MP client** | 1 | 0 | **NO — returns early** |
+
+The doc's original conclusion ("standalone runs; host runs; client returns early") was **correct**. Repair is **server-authoritative**: clients never advance repair state locally, they only render what the host tells them.
+
+**2. `AddToRepairList_MP` (0x00565900) — when a queue-add is announced on the wire.** Raw: `if ((added != 0) && (DAT_0097fa89 != 0) && (DAT_0097fa8a != 0))`. Relabelled: **`added && GameLive && IsHost`** — announce only if we are the host of a live game. Behaviourally identical to what the doc already described ("if added AND host AND multiplayer"); only the names change.
+
+**3. `MultiplayerGame_Ctor` host-only event subscriptions.** The block registering `HostEventHandler` for 0x008000DF / 0x00800074 / 0x00800075 is gated on `DAT_0097FA8A != 0` = **IsHost**. The doc's § "Host-side wire emission" already cites this address correctly and calls it the "host-only" gate — that section was **right by address and right by name**, and needs no change.
+
+**Net:** the repair system is host-authoritative in exactly the way the doc claims. The labels were wrong; the physics were not.
 
 ---
 
@@ -302,7 +342,7 @@ Nodes are allocated from a pool managed by the linked list struct at +0xA8:
 | 0x00565980 | **RepairSubsystem::HandleRepairCompleted** | removes from queue |
 | 0x00565a10 | **RepairSubsystem::HandleSubsystemRebuilt** | re-queues if condition < max |
 | 0x00565a80 | **RepairSubsystem::HandleRepairCannotBeCompleted** | removes from queue + shows destroyed UI |
-| 0x00565b30 | **RepairSubsystem::HandleAddToRepairList** | SP-only gate |
+| 0x00565b30 | **RepairSubsystem::HandleAddToRepairList** | **Client-side apply gate** — returns early on the host (`IsHost != 0`); runs on clients |
 | 0x00565b50 | **RepairSubsystem::HandleIncreasePriority** | TOGGLE algorithm |
 | 0x005658d0 | **RepairSubsystem::HandleHitEvent** | catches SUBSYSTEM_HIT |
 | 0x00565cd0 | **RepairSubsystem::HandleSetPlayer** | UI config on player assignment |
@@ -336,6 +376,9 @@ Nodes are allocated from a pool managed by the linked list struct at +0xA8:
 
 The core repair loop, runs every frame on host/standalone only.
 
+> [!IMPORTANT]
+> **E2 evidence scope (2026-07-13):** this function is **not present in `reference/decompiled/`** (the corpus skips from 0x005651C0 to 0x00565520). The body below — and therefore the repair-rate formula, the two-pass loop, the destroyed-skip semantics, and the three event post-sites — comes from the 2026-05-28 Ghidra session, where the function body was created by hand in an undefined region. It is **high-confidence but not re-verifiable from the checked-in corpus.** Treat it as the single largest re-verification target if this system is ever re-audited.
+
 ```c
 void RepairSubsystem_Update(RepairSubsystem* this, float deltaTime) {
     PoweredSubsystem_Update(this, deltaTime);  // FUN_00562470
@@ -343,11 +386,12 @@ void RepairSubsystem_Update(RepairSubsystem* this, float deltaTime) {
     if (!this->isOn)  // +0x9C
         return;
 
-    // Host/multiplayer gate: only process repairs on standalone or host
-    byte isHost = g_IsHost;  // 0x97FA89
-    if (isHost == 0)
-        goto do_repair;  // standalone mode
-    if (isHost != 1 || !g_IsMultiplayer)  // 0x97FA8A
+    // Authority gate: single-player and HOST simulate repair; MP clients return early.
+    // [E1 2026-07-13: 0x97FA89 = GameLive (NOT IsHost); 0x97FA8A = IsHost (NOT IsMultiplayer)]
+    byte gameLive = GameLive;  // 0x97FA89
+    if (gameLive == 0)
+        goto do_repair;        // not in a live MP game => single-player, simulate locally
+    if (gameLive != 1 || !IsHost)  // 0x97FA8A — in a live game, only the host simulates
         return;
 
 do_repair:
@@ -454,16 +498,25 @@ bool RepairSubsystem::AddSubsystem(ShipSubsystem* subsystem) {
         this->listCount++;
         return true;
     } else {
-        // Condition is 0.0 (destroyed) -- do NOT add to queue
-        // Instead, if this is the player's ship, notify the UI
-        if (GetPlayerShipID() == subsystem->parentShipID && g_EngRepairPane != NULL) {
-            EngRepairPane_AddDestroyed(g_EngRepairPane, subsystem);
-            EngRepairPane_Refresh(g_EngRepairPane);
+        // Condition <= 0.0 (destroyed) -- do NOT add to queue.
+        // Instead, if this is the player's ship, move it to the DESTROYED area of the UI.
+        // [2026-07-13: the two calls are RefreshRepairItem THEN ShowDestroyed, in that order —
+        //  the earlier "AddDestroyed / Refresh" naming here contradicted this doc's own
+        //  function table and did not exist. Same pair, same order, as HandleRepairCannotBeCompleted.]
+        if (GetPlayerShip() == subsystem->parentShip && g_EngRepairPane != NULL) {
+            EngRepairPane_RefreshRepairItem(g_EngRepairPane, subsystem);  // FUN_00551990
+            EngRepairPane_ShowDestroyed(g_EngRepairPane, subsystem);      // FUN_00551870
         }
-        return true;  // Returns true (success) even though not queued
+        return true;  // Returns true (success) even though NOT queued -- see caveat below
     }
 }
 ```
+
+**Re-confirmed byte-for-byte 2026-07-13** against `reference/decompiled/05_game_mission.c`. Three behaviours a reimplementation must preserve:
+
+1. **The return value lies.** `AddSubsystem` returns `true` for a destroyed subsystem even though nothing was queued. Callers cannot use the return value to mean "it is now in the queue" — it only means "handled, no error". This matters because `AddToRepairList_MP` broadcasts `ET_ADD_TO_REPAIR_LIST` on `added == true`: **the host announces a queue-add for a subsystem it did not actually queue.** Clients then run the same `AddSubsystem`, hit the same `condition <= 0` branch, and also decline to queue it — so the two sides still agree. The wire message is redundant but harmless. Reproduce this quirk rather than "fixing" it, or the packet counts will not match stock.
+2. **The duplicate check walks the entire queue** from the head, comparing the subsystem pointer against `node->data`. Duplicates are rejected with `false` (this is the only path that returns `false`).
+3. **The health gate is strict:** `condition > 0.0` at `subsystem+0x30`. A subsystem sitting at exactly 0.0 is destroyed, not merely damaged, and is never queued.
 
 ### AddToRepairList_MP (0x00565900) — Network-Aware Wrapper
 
@@ -471,7 +524,7 @@ bool RepairSubsystem::AddSubsystem(ShipSubsystem* subsystem) {
 void RepairSubsystem::AddToRepairList_MP(RepairSubsystem* this, ShipSubsystem* subsystem) {
     bool added = AddSubsystem(this, subsystem);  // FUN_00565520
 
-    if (added && g_IsHost && g_IsMultiplayer) {
+    if (added && GameLive && IsHost) {   // [E1] was mislabelled "g_IsHost && g_IsMultiplayer"
         // Create TGEvent — factory 0x0100 (base TGEvent), alloc size 0x28
         // [v5-validated 2026-05-28] Prior doc claimed factory 0x0101 ("TGSubsystemEvent")
         // — that class does not exist; 0x0101 IS base TGEvent. AddToRepairList_MP allocates
@@ -607,18 +660,30 @@ void RepairSubsystem::HandleSubsystemRebuilt(RepairSubsystem* this, TGEvent* eve
 }
 ```
 
-### HandleAddToRepairList (0x00565b30) — Singleplayer-Only Gate
+### E4 — HandleAddToRepairList (0x00565b30) is the CLIENT apply path (CORRECTED)
 
-In multiplayer, opcode 0x0B handles AddToRepairList via GenericEventForward. This local handler is only active in singleplayer.
+> [!WARNING]
+> **Previously labelled "Singleplayer-Only Gate". That was wrong** — a direct consequence of the inverted flag names (E1). The byte tested is `0x0097FA8A` = **IsHost**, so the handler **returns on the host and runs on clients.**
+
+This is the handler that lets a client act on the host's `ET_ADD_TO_REPAIR_LIST` announcement: the host adds the subsystem to *its* queue and broadcasts (opcode 0x06); each client receives it, posts the event locally, and **this handler adds the subsystem to the client's own queue** so the client's Engineering repair pane shows the right contents.
 
 ```c
 void RepairSubsystem::HandleAddToRepairList(RepairSubsystem* this, TGEvent* event) {
-    if (g_IsMultiplayer != 0) return;  // SP-ONLY gate
+    if (IsHost != 0) return;   // 0x0097FA8A. HOST returns: it already queued the item in
+                               // AddToRepairList_MP before broadcasting. Only CLIENTS apply here.
 
     ShipSubsystem* subsystem = event->source;  // event+0x08
-    AddToRepairList_MP(this, subsystem);        // FUN_00565900
+    AddToRepairList_MP(this, subsystem);       // FUN_00565900 — adds to the local queue.
+                                               // Its own (GameLive && IsHost) re-broadcast gate is
+                                               // false on a client, so this cannot echo back out.
 }
 ```
+
+Note how cleanly the two gates compose: the client calls `AddToRepairList_MP`, but that function's broadcast gate (`GameLive && IsHost`) is false on a client — so the client adds to its queue **without** re-announcing. No echo storm. This is the same "clients must not relay their own repair events" invariant stated in § Client-side mirror behavior.
+
+In single-player the handler is moot: `IsHost` defaults to 1 so it returns early, but nothing ever posts `0x008000DF` in SP anyway (`AddToRepairList_MP`'s announce gate requires `GameLive`, which is 0).
+
+> **Evidence caveat (E2):** 0x00565B30 is **not** in `reference/decompiled/`. This correction re-reads the *byte comparison the 2026-05-28 Ghidra pass recorded* (`if (0x97FA8A != 0) return`) under the corrected flag semantics. The relabelling is high-confidence — it is the only reading that makes the collision→repair chain coherent — but the function body itself warrants Ghidra re-verification.
 
 ### HandleIncreasePriority (0x00565b50) — The Toggle Algorithm
 
@@ -775,6 +840,11 @@ void ShipSubsystem::Repair(float repairPoints) {
 
 ### Layer 1 — Handler Name Registration (RegisterHandlers, 0x00565d40)
 
+**[Re-confirmed byte-for-byte 2026-07-13 against `reference/decompiled/05_game_mission.c`.]** All 7 rows below match the registration body exactly.
+
+> [!CAUTION]
+> **E5 — Ghidra symbol trap.** The decompiled corpus auto-names 0x00565D40 `RepairSubsystem_HandleHitEvent`. **That symbol is wrong.** The body at 0x00565D40 is this RegisterHandlers function; the real `HandleHitEvent` is at **0x005658D0** (referenced from here as `&LAB_005658d0`). This is exactly the class of bad auto-name the project's v5 policy warns about — do not propagate it.
+
 Static-init function that publishes 7 handler-name → handler-function mappings. Two registration helpers: `FUN_006da130` for per-instance handlers, `FUN_006da160` for static handlers.
 
 | Address | Handler | Debug String | Registration Type |
@@ -789,7 +859,9 @@ Static-init function that publishes 7 handler-name → handler-function mappings
 
 ### Layer 2 — Per-Class Event-Type Routing (RegisterEventTypes, 0x00565dd0)
 
-3 bindings of event-type IDs to handler NAMES, registered against EventManager (ECX=0x97f864). FUN_006d92b0 stores per-class routing; FUN_006db380 stores static routing.
+**[Re-confirmed byte-for-byte 2026-07-13.]** Exactly 3 bindings, as below. The per-class routing table pointer is `&DAT_0098BEB0` (the doc previously cited the EventManager as ECX=0x97f864; the observed call passes 0x0098BEB0 as the table).
+
+3 bindings of event-type IDs to handler NAMES. FUN_006d92b0 stores per-class routing; FUN_006db380 stores static routing.
 
 ```c
 void RepairSubsystem_RegisterEventTypes(void) {
@@ -847,6 +919,7 @@ The two layers serve different routing scopes — Layer 2 is class-wide static r
 ## Repair Rate Formula
 
 [v5-validated 2026-05-28 — byte-confirmed in `RepairSubsystem::Update` decompile at 0x005652a0]
+[E2 2026-07-13 — **Ghidra-only**: 0x005652A0 is absent from `reference/decompiled/`, so this formula could not be re-confirmed against the checked-in corpus this pass.]
 
 ```
 rawRepairAmount = MaxRepairPoints * (repairSystem.condition / repairSystem.maxCondition) * deltaTime
@@ -1042,13 +1115,43 @@ on the wire as opcode 0x06 with factory 0x010C, targeted at the `NoMe` group, re
 Without these emits, clients never learn when a queued repair finishes or when a queued
 subsystem dies mid-repair — their local repair-pane UI desyncs.
 
-### Client-side mirror behavior
+### Client-side behavior: clients do not simulate repair at all
 
-Clients also run `RepairSubsystem::Update` and the same post sites fire locally, but the
-subscription gate is host-only — `HostEventHandler` is not bound on client instances, so
-the local post is consumed by UI/scoring handlers without being relayed. **Important for
-OpenBC**: clients MUST NOT relay their own locally-emitted repair events back to the
-server. The server emits authoritatively.
+> [!CAUTION]
+> **Corrected 2026-07-14 — this section previously said the opposite.** It claimed *"Clients also run
+> `RepairSubsystem::Update` and the same post sites fire locally."* **They do not.** The old text
+> invented a "client mirror simulation" that does not exist in the binary, and then explained its
+> silence with a subscription gate. There is nothing to gate: the client never gets that far.
+
+`RepairSubsystem::Update` (`0x005652A0`) **is** called on clients, but it **early-exits before any
+repair work**. Verified by raw disassembly of the PE (the function has no Ghidra body and is absent
+from `reference/decompiled/`):
+
+```asm
+0x5652be  mov al, byte ptr [0x0097fa89]   ; GameLive
+0x5652c8  je  0x5652df                    ; GameLive == 0  -> DO REPAIR (single-player / pre-game)
+0x5652cc  jne 0x5654f0
+0x5652d2  mov al, byte ptr [0x0097fa8a]   ; IsHost
+0x5652d9  je  0x5654f0                    ; IsHost == 0 (CLIENT) -> SKIP THE ENTIRE REPAIR WALK
+0x5652df  <do_repair>
+```
+
+`0x5654F0` sits **past every `ShipSubsystem::Repair` call and past all three event-post sites**
+(`0x005653A4`, `0x00565447`, `0x005654E0`). So a client in a live MP game **never repairs and never
+posts** `ET_REPAIR_COMPLETED` / `ET_REPAIR_CANNOT_BE_COMPLETED`.
+
+The gate is the binary's canonical authority idiom, `(GameLive == 0) || (IsHost != 0)` — *"I am
+authoritative"*. It is satisfied in single-player, on a listen host, and on a dedicated server, and is
+false **only** for a client in a live game. The same idiom gates battery recharge (`0x005638D0`),
+`SetInvincible` (`0x005AE090`), and collision-damage application (`0x005AFAD0`).
+
+Clients learn about repair progress **exclusively from the wire**: the host posts these events,
+`HostEventHandler` (bound only when `IsHost != 0`) serializes them as opcode `0x06` to the `NoMe`
+group, and the client applies them through its local handlers.
+
+**Important for OpenBC**: a client must **not run the repair simulation**. It is *not* sufficient to run
+repair locally and suppress the network emit — that would produce a client-side repair state that
+silently diverges from the host's authoritative one. **The host is the only simulator.**
 
 ### Cross-reference
 
@@ -1084,19 +1187,23 @@ The complete event chain from collision to repair queue entry:
    a. Looks up subsystem by obj_ptr (TGObject ID)
    b. Calls AddToRepairList_MP (FUN_00565900)
    c. AddSubsystem rejects duplicates, rejects 0 HP
-   d. If successful AND g_IsHost AND g_IsMultiplayer:
+   d. If successful AND GameLive AND IsHost (i.e. we are the host of a live game):
       → Posts ET_ADD_TO_REPAIR_LIST (0x008000DF) as base TGEvent (factory 0x0100, 16B)
         [v5-validated 2026-05-28 — NOT factory 0x0101 as pre-v5 doc claimed]
 
 7. HostEventHandler (0x006A1150) catches ET_ADD_TO_REPAIR_LIST:
    → Serializes as opcode 0x06, sends reliably to "NoMe" group
 
-8. Clients receive opcode 0x06:
+8. Clients receive opcode 0x06:  [step corrected 2026-07-13 — see E4]
    → FUN_0069f880 deserializes factory 0x0100 (base TGEvent)
+   → Resolves source/dest object IDs via the TGObject hash table
    → Posts ET_ADD_TO_REPAIR_LIST locally
-   → Client's RepairSubsystem::HandleAddToRepairList runs (SP gate blocks it)
-   → Instead, the event's source/dest are resolved via hash table and the local
-     repair subsystem adds the subsystem to its queue
+   → Client's RepairSubsystem::HandleAddToRepairList (0x00565B30) RUNS
+     (its gate returns on the HOST, not on the client — the old "SP gate blocks it"
+      wording was wrong and left the chain with no mechanism at all)
+   → It calls AddToRepairList_MP, which adds to the CLIENT's local queue.
+     That function's broadcast gate (GameLive && IsHost) is false here,
+     so the client does NOT re-announce. No echo.
 ```
 
 ### Why ~14 PythonEvent Messages Per Collision
@@ -1180,7 +1287,8 @@ The Engineering panel (EngRepairPane, global at 0x0098B188) displays repair queu
 These remain pending future RE work — not blockers for the current `partial` verdict.
 
 - **OQ1: What posts the local 0x008000DF event from client UI that becomes wire opcode 0x0B?** `AddToRepairList_MP` at 0x00565900 only fires from the host-auto-queue path (called from HandleHitEvent and HandleSubsystemRebuilt). The manual Repair-button → opcode 0x0B sender path is currently unanchored. Suspect a Python-side sender (likely SendTGMessage in the Engineering panel script), but the C++ entry point is unidentified.
-- **OQ2: What factory does opcode 0x0B's wire payload actually use?** The doc claims TGCharEvent (0x105, 18B) — this is inherited from pre-v5 docs and unanchored against the current binary. If only the SP-only HandleAddToRepairList exists for received 0x0B locally, opcode 0x0B may be **dead code in MP**. Verification path: search stock-dedi packet traces for byte 0x0B occurrences to confirm whether MP clients actually send it.
+- **OQ2 (RESTATED 2026-07-14 — the "dead code" reading is RETRACTED):** Opcode `0x0B`'s **receive** path is provably **live** in MP: `09_multiplayer_game.c:6665` dispatches it to `Handler_PythonEvent_0x06(msg, 0x008000DF)`, which relays to the `"Forward"` group when `IsHost != 0` and posts `ET_ADD_TO_REPAIR_LIST` locally. `HandleAddToRepairList` (`0x00565B30`) is the **client apply path**, not an SP-only stub — so the old inference ("only the SP-only handler exists for 0x0B ⇒ it may be dead code in MP") is **void**. It rested entirely on the inverted `IsMultiplayer` label. *Note this is the second time in this repo that the mislabel produced a spurious "dead code in multiplayer" verdict — the first was the subsystem integrity hash. Treat any such claim as suspect until re-derived.*
+  What genuinely remains open is narrower: (a) the **factory** of 0x0B's wire payload (the doc claims TGCharEvent 0x105/18B, inherited from pre-v5 and unanchored); and (b) the **send** side — no C++ producer of opcode `0x0B` has been identified, since the host announces `0x008000DF` as opcode `0x06` via `HostEventHandler`. Verification path unchanged: grep stock-dedi traces for a `0x0B` opcode byte.
 
 ---
 

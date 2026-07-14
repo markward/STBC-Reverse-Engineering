@@ -9,7 +9,7 @@ status: partial
 supersedes:
   - 2026-02-21
 evidence:
-  - claim: "MultiplayerGame_ObjectExplodingHandler — dual-branch SP/MP handler for ET_OBJECT_EXPLODING"
+  - claim: "MultiplayerGame_ObjectExplodingHandler — dual-branch HOST/CLIENT handler for ET_OBJECT_EXPLODING (NOT SP/MP — corrected 2026-07-14)"
     address: 0x006a1240
     confidence: high
     note: "283 bytes, CREATED in Ghidra this pass (was bare code, auto-analyzer hadn't promoted); dual-branch decompile verified"
@@ -17,39 +17,39 @@ evidence:
     address: 0x0069efe0
     confidence: high
     note: "registration block at 0x006a1c0-0x006a1cf: PUSH 0x95a054 (s_MultiplayerGame__ObjectExplodingHandler), PUSH 0x6a1240, MOV ECX,0x97f838, CALL 0x006da130"
-  - claim: "Handler MP/SP branch on IsMultiplayer (DAT_0097fa8a)"
+  - claim: "Handler HOST/CLIENT branch on IsHost (DAT_0097fa8a). Flag SET = host (and nominally SP); flag CLEAR = client. NOT an MP/SP branch -- corrected 2026-07-14. The host branch returns immediately if DAT_0097fa78 (network) is NULL, so this handler is INERT in single-player."
     address: 0x006a124e
     confidence: high
-    note: "0x006a124e: MOV AL,[0x0097fa8a]; 0x006a1260: TEST AL,AL; 0x006a1264: JZ 0x006a131b (SP branch)"
-  - claim: "MP branch writes opcode 0x06 byte at start of payload"
+    note: "0x006a124e: MOV AL,[0x0097fa8a]; 0x006a1260: TEST AL,AL; 0x006a1264: JZ 0x006a131b (CLIENT branch). Single-player sets IsHost=1 and so takes the HOST branch, which immediately returns at 0x006a1274 because the network singleton is NULL — the 0x006a131b branch is UNREACHABLE in SP."
+  - claim: "HOST branch writes opcode 0x06 byte at start of payload"
     address: 0x006a127f
     confidence: high
     note: "MOV byte ptr [ESP+0x3c], 0x6"
-  - claim: "MP branch serializes event polymorphically via vtable+0x34 (WriteToStream)"
+  - claim: "HOST branch serializes event polymorphically via vtable+0x34 (WriteToStream)"
     address: 0x006a12b1
     confidence: high
     note: "PUSH EAX (stream); MOV EDX,[ECX]; CALL [EDX+0x34] — same vtable slot as TGCharEvent/TGObjPtrEvent/TGEvent base"
-  - claim: "MP branch allocates 0x40-byte TGMessage via TGAlloc(s_UNKNOWN, 0x40)"
+  - claim: "HOST branch allocates 0x40-byte TGMessage via TGAlloc(s_UNKNOWN, 0x40)"
     address: 0x006a12c0
     confidence: high
     note: "0x006a12c0: PUSH 0x8d858c (s_UNKNOWN); 0x006a12c5: PUSH 0x40; 0x006a12cd: CALL 0x00717b70; 0x006a12d4: CALL 0x00718010"
-  - claim: "MP branch sends to relay group \"NoMe\" via SendTGMessageToGroup"
+  - claim: "HOST branch sends to relay group \"NoMe\" via SendTGMessageToGroup"
     address: 0x006a12f4
     confidence: high
     note: "0x006a12f4: PUSH 0x8e5528 (s_NoMe); 0x006a12ff: CALL 0x006b4de0 (TGWinsockNetwork_SendTGMessageToGroup)"
-  - claim: "MP branch sets guaranteed-delivery flag (msg+0x3a = 1)"
+  - claim: "HOST branch sets guaranteed-delivery flag (msg+0x3a = 1)"
     address: 0x006a12fb
     confidence: high
     note: "MOV byte ptr [ESI+0x3a], 0x1"
-  - claim: "SP branch writes event.lifetime (event+0x2c) to ship+0x14c (HP slot)"
+  - claim: "CLIENT branch writes event.lifetime (event+0x2c) to ship+0x14c (LifeTime, NOT an HP slot). This is how a client adopts the host's explosion duration."
     address: 0x006a1335
     confidence: high
     note: "0x006a1332: FLD float [ESI+0x2c]; 0x006a1335: FSTP [EAX+0x14c]; EAX = ship from CastToShipClass"
-  - claim: "SP branch casts via CastToShipClass (FUN_005ab670, IsA 0x8008)"
+  - claim: "CLIENT branch casts via CastToShipClass (FUN_005ab670, IsA 0x8008)"
     address: 0x006a1326
     confidence: high
     note: "PUSH [ESI+0xc] (event.objectRef); CALL 0x005ab670"
-  - claim: "SP branch triggers visual effects via FUN_005ac250 (loads \"Effects\" + \"ObjectExploding\" strings)"
+  - claim: "CLIENT branch triggers visual effects via FUN_005ac250 (loads \"Effects\" + \"ObjectExploding\" strings)"
     address: 0x006a133d
     confidence: medium
     note: "FUN_005ac250 decompile shows string load of s_Effects (0x008e0ee0) + s_ObjectExploding (0x008e6198)"
@@ -87,7 +87,7 @@ evidence:
     address: 0x0097fa78
     confidence: high
     note: "MOV ECX,[0x0097fa78] precedes SendTGMessageToGroup call"
-  - claim: "IsMultiplayer flag (DAT_0097fa8a, byte)"
+  - claim: "IsHost flag (DAT_0097fa8a, byte) - 1 = host or single-player; 0 = client"
     address: 0x0097fa8a
     confidence: high
   - claim: "Factory 0x8129 (ObjectExplodingEvent) — vtable 0x0088A178, ctor 0x0043F8B0, GetFactoryID 0x0043F8E0"
@@ -106,7 +106,7 @@ evidence:
     address: null
     confidence: high
     note: "inherited from architecture/multiplayer-mission-infrastructure.md + game-opcodes.md"
-  - claim: "Ship HP slot at ship+0x14c (FLT_MAX undamaged sentinel)"
+  - claim: "ship+0x14c is LifeTime, NOT an HP slot. ShipClass::Die (0x005AFEA0) reads ship+0x14C into event+0x2C as the explosion duration — an HP field would not be the explosion's clock. (Corrected 2026-07-14; agrees with self-destruct-pipeline.md.)"
     address: null
     confidence: high
     note: "inherited from objnotfound-requestobj-enterset leaf #18 (DamageableObject HP slot)"
@@ -191,9 +191,30 @@ The handler is registered via `FUN_006da130` (EventManager AddHandler) at `FUN_0
 (registration block at `0x006a1c0-0x006a1cf` pushes the string
 `"MultiplayerGame :: ObjectExplodingHandler"` at `0x0095a054` and handler addr `0x006a1240`).
 
-The handler branches on `DAT_0097fa8a` (IsMultiplayer flag, byte read at `0x006a124e`):
+> [!CAUTION]
+> **Flag-label cascade correction, 2026-07-14 — the "SP branch" below was the CLIENT branch.**
+> `DAT_0097FA8A` is **`IsHost`** (1 = host **or** single-player; 0 = client), not "IsMultiplayer".
+> The two arms of `0x006A124E` are exact complements of `IsHost`, so this is a **host-vs-client**
+> split, not an SP-vs-MP one.
+>
+> The old reading was not merely misnamed — it was **unreachable on its own terms**. Single-player
+> sets `IsHost = 1`, so SP takes the *upper* branch, immediately finds `DAT_0097FA78`
+> (TGWinsockNetwork) NULL, and returns having done nothing (`0x006A126A` → `je 0x006A1342`).
+> **The branch this doc called "the SP branch, documented for completeness" is the one branch
+> single-player can never reach** — and it is load-bearing MP code: it is the mechanism by which
+> every client's explosion lasts exactly as long as the host's.
+>
+> Verified by raw disassembly of the retail PE (Ghidra has no function object here):
+> `0x006A124E: mov al,[0x0097FA8A]` / `0x006A1264: je 0x006A131B` (client).
+> Note `self-destruct-pipeline.md` documents this same function **correctly**; the two docs were in
+> direct contradiction until this pass.
 
-**MP branch (the relay path):**
+The handler branches on `DAT_0097fa8a` (**IsHost**, byte read at `0x006a124e`). The two arms are exact
+complements, so this is a **host-vs-client** split:
+
+**Host branch (flag SET — the relay path).** Taken by the MP host, and nominally by single-player —
+but in SP the very next instruction loads `[0x0097FA78]` (TGWinsockNetwork), finds it NULL, and
+returns. **This handler is inert in single-player.** With a network present:
 - Allocates 0x40-byte TGMessage via `TGAlloc(s_UNKNOWN, 0x40)` at `0x006a12c0`-`0x006a12d4`
   (factory dispatch at `0x00718010`)
 - Writes opcode `0x06` (PythonEvent) byte to payload at `0x006a127f`

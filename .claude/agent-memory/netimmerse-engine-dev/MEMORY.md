@@ -114,3 +114,20 @@ See QueueForDispatch (FUN_006b6ad0) lines 4117-4123.
 ## Decompiled Source Files
 - `reference/decompiled/11_tgnetwork.c` — TGWinsockNetwork (7334 lines)
 - `reference/decompiled/12_data_serialization.c` — peer ctor, TGDataMessage serialization
+
+## Topic Files
+- [Matching-decomp constraints](matching-decomp-constraints.md) — vtable order is a PERMUTATION vs Gb 1.2
+  (NI slot0=GetRTTI, dtor at slot10) so Gb headers are wrong as headers; `/GR-` confirmed (no COL ptr);
+  header-inline virtuals are COMDATs placed by LINK ORDER (NiObject::GetRTTI sits at 0x00458770, in the
+  game band). Also: **`engine/` is gitignored — Gb 1.2 source is NOT on disk**, and **MWSE sizes match
+  NI 3.1 only for NiObject/NiObjectNET** (NiAVObject/NiNode differ by +0x38).
+- [Animation architecture](animation-architecture.md) — NI 3.1 controller/skin classes, the TG anim layer
+  (TGAnimNode/TGAnimationManagerClass/TGAnimAction), named .nif animations, completion via TGAction.
+  **Also records that `engine/` reference material is gitignored and absent from disk.**
+- [Visible damage geometry](visible-damage-geometry.md) — BC's "scorch marks" are **mesh carving**, not
+  decals: damage spheres mark verts/tris on a **cloned** NiTriShapeData, survivors are split into
+  connected islands, the largest stays as the ship and islands >9 elements **spawn as debris NiNodes**
+  (0x004BEFA0 / 0x00591EE0). DamageableObject +0x148 = cloned model, +0x1E0 = count, +0x1C = model root.
+  DisableGlowAlphaMaps (0x005942D0) = recursive walk freeing NiProperty **type 13** buffers.
+  ⚠️ **NiAVObject +0x94 is WORLD SCALE, not bounding radius** — corrects damage-system.md's
+  "normalized by bounding radius" (world xf block: rot +0x64, trans +0x88, scale +0x94; bound at +0x1C).

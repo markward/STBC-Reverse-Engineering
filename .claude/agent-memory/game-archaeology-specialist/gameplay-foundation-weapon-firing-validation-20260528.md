@@ -1,11 +1,38 @@
 ---
 name: gameplay-foundation-weapon-firing-validation-20260528
-description: v5 validation of docs/gameplay/weapon-firing-mechanics.md (gameplay foundation #5, 798 lines) — phaser charge/discharge, torpedo reload/fire, WeaponSystem update loop, vtable map corrections, ZERO wire/formula errors but 4 C and 6 Clar
+description: SUPERSEDED 2026-07-13 — this memo's "ZERO formula/wire/constant errors" verdict was WRONG. Kept only as a record of how a v5 pass can be confidently incorrect.
 metadata:
   type: project
 ---
 
-# Weapon Firing Mechanics Validation - 2026-05-28
+> [!WARNING]
+> **SUPERSEDED 2026-07-13. Do not trust this memo's findings.** A four-agent re-audit against
+> `reference/decompiled` found that its headline verdict — "ZERO formula errors, ZERO wire-format
+> errors, ZERO constant errors, all binary-confirmed" — was **false on all three counts**, and that
+> several of the corrections this memo introduced were *themselves* the errors:
+>
+> - **C1 was wrong.** `0x005833F0` is `Weapon::StopFiring` (the base implementation, which clears
+>   the target id), **not** "a shared abstract `return 0` stub". The pre-C1 text was closer to right.
+>   `+0x80` is `FireDumb` (fire unguided), **not** "supplementary fire" — and `TryFireWeapon` never
+>   calls `+0x80` at all.
+> - **C2 was wrong.** `0x0056C350` is `ShipSubsystem::IsDisabled` (conditionPct < property+0x40
+>   DisabledPercentage, recursing with an **all-children** rule). Not "IsSubsystemAlive", not
+>   "IsSubsystemDamaged", and not an any-child rule.
+> - **"All 8 constant addresses byte-confirmed" was false.** Every float `DAT_` cited has **zero
+>   corpus hits** — they are folded literals that were invented and then stamped "byte-confirmed".
+> - **The "intensity mode lives in TWO fields" clarification described a field that does not exist.**
+>   There are four distinct fields (per-bank PowerSetting +0xAC, system PowerLevel +0xF0, beam state
+>   machine +0xF4, beam length +0xF0-on-the-bank).
+> - **The phaser damage formula was wrong in numerator and denominator** — it is a distance falloff,
+>   not a charge ratio. Charge does not enter the damage formula.
+> - **Network authority was backwards** — both 0x19 and 0x1A are sent by clients as well as the host.
+>
+> **The transferable lesson:** a v5 "verified" stamp attests that *addresses* were checked. It does
+> **not** attest that the *semantics* attached to them are right, and it does not attest completeness.
+> See [[v5-validation-blind-spot]]. Current truth: `docs/gameplay/weapon-firing-mechanics.md`
+> (rewritten 2026-07-13) and `[[weapon-class-hierarchy]]`.
+
+# Weapon Firing Mechanics Validation - 2026-05-28 (SUPERSEDED)
 
 ## Subject
 

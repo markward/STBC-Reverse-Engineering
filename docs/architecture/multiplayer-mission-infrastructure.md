@@ -287,15 +287,29 @@ MultiplayerGame* __thiscall FUN_0069e590(this, scriptPath, maxPlayers)
     RegisterHandler(0x008000EC, "MultiplayerGame :: StartWarpHandler");
     RegisterHandler(0x008000FE, "MultiplayerGame :: TorpedoTypeChangeHandler");
 
-    if (!g_IsMultiplayer) {
+    // CLIENTS ONLY (IsHost == 0). A client watches its own target changes and reports
+    // them to the host on opcode 0x0D. The host does not need this handler.
+    // [cascade fix 2026-07-14: this read "if (!g_IsMultiplayer)", i.e. "single-player only" --
+    //  which is what made targeting-system.md conclude target state was never replicated. It is.]
+    if (!g_IsHost) {                                  // DAT_0097FA8A == 0
         RegisterHandler(0x00800058, "MultiplayerGame :: ChangedTargetHandler");
     }
 
     // Initialize all 16 player slots
     FUN_0069efc0(this);  // Loops 0-15, calls FUN_006a7770 per slot
 
-    // If client, send NewPlayerInGame event to self
-    if (g_IsMultiplayer && g_IsClient) {
+    // LISTEN SERVER ONLY (IsHost && HasLocalPlayer). The host also owns a local player
+    // ship, so it registers ITSELF as player-in-game immediately instead of waiting for a
+    // 0x2A NewPlayerInGame message off the wire.
+    //
+    // A DEDICATED server has HasLocalPlayer == 0 and SKIPS this block entirely -- which is
+    // exactly why our dedicated server must drive the NewPlayerInGame handshake itself from
+    // GameLoopTimerProc. That patch is not a hack; it supplies the path stock never needs.
+    //
+    // [cascade fix 2026-07-14: the old comment read "If client, send NewPlayerInGame event to
+    //  self" and the gate was written (g_IsMultiplayer && g_IsClient). This is NOT the client
+    //  path -- it is the listen-host path. Both flag names were wrong.]
+    if (g_IsHost && g_HasLocalPlayer) {               // DAT_0097FA8A && DAT_0097FA88
         TGEvent* evt = new TGEvent();
         evt->eventType = 0x008000F1;    // ET_NEW_PLAYER_IN_GAME
         evt->charData = WSN->localID;   // +0x20 = my connection ID
@@ -307,14 +321,17 @@ MultiplayerGame* __thiscall FUN_0069e590(this, scriptPath, maxPlayers)
 
     this->readyForNewPlayers = 0;       // +0x1F8
 
-    // Reset IsHost flag temporarily to process pending events
-    g_IsHost = 0;
+    // Temporarily clear GAMELIVE (0x0097FA89) -- NOT IsHost -- while draining the pending-action
+    // queue, so queued actions do not emit network traffic mid-construction. Restored immediately.
+    // [cascade fix 2026-07-14: the ctor writes ONLY 0x0097FA89. It never writes IsHost or
+    //  HasLocalPlayer. The old comment named the wrong flag AND the wrong intent.]
+    g_GameLive = 0;                                   // DAT_0097FA89
     while (DAT_0097FA3C > 0) {
         FUN_0043bbd0(&g_UtopiaModule, 0);  // Process pending actions
     }
-    g_IsHost = 1;
+    g_GameLive = 1;
 
-    if (g_IsMultiplayer) {
+    if (g_IsHost) {                                   // DAT_0097FA8A -- host only
         settingsPane->+0xB4 = g_SettingsByte2;  // Copy collision setting
     }
 }
@@ -336,7 +353,8 @@ MultiplayerGame* __thiscall FUN_0069e590(this, scriptPath, maxPlayers)
 ```c
 void __thiscall Handler_NewPlayerInGame_0x2A(this=MultiplayerGame, param_1=message)
 {
-    if (!g_TGWinsockNetwork || !g_IsMultiplayer) return;
+    if (!g_TGWinsockNetwork || !g_IsHost) return;     // DAT_0097FA8A -- the 0x2A handler is HOST-ONLY
+                                                      // (correct: only CLIENTS send 0x2A)
 
     int connID = message->+0x0C;           // Source connection ID
     int slotIdx = FindPlayerSlot(this, connID);  // FUN_006a19c0

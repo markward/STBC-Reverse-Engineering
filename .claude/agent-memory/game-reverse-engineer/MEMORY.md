@@ -1,213 +1,122 @@
 # Game Reverse Engineer Memory
 
 ## Project: STBC Dedicated Server (Star Trek: Bridge Commander)
-- DDraw proxy DLL (`ddraw_main.c`, ~3600 lines C), cross-compiled from WSL2
+- DDraw proxy DLL (`src/proxy/ddraw_main.c` + 7 `.inc.c` split files), cross-compiled from WSL2
 - NetImmerse 3.1 engine, Winsock UDP, embedded Python 1.5.2 (SWIG 1.x)
 - stbc.exe: 32-bit Windows, base 0x400000, ~5.9MB
+- Goal: behavioral specs for OpenBC (clean-room reimplementation) — do NOT paste game source into deliverable docs
 
-## Key Architecture Discoveries (topic files)
-- [collision-rate-limiter.md](collision-rate-limiter.md) - COMPLETE: Ship__CheckCollisionRateLimit (0x005a22a0) per-pair timer, cooldown table, distance gates (2026-02-24)
-- [architecture.md](architecture.md) - Detailed architecture notes
-- [server-computation-model.md](server-computation-model.md) - **CRITICAL**: What server COMPUTES vs RELAYS (2026-02-23)
-- [object-recovery-protocol.md](object-recovery-protocol.md) - Opcodes 0x1D/0x1E/0x1F: ObjNotFound/RequestObj/EnterSet (2026-02-24)
-- [crash-analysis.md](crash-analysis.md) - InitNetwork crash chain
-- [ebp-corruption-crash.md](ebp-corruption-crash.md) - EBP/RunPyCode crash (SOLVED)
-- [transport-layer.md](transport-layer.md) - FULL transport layer: 7 factory types, wire formats, fragments
-- [complete-opcode-table.md](complete-opcode-table.md) - FULL verified opcode table (41 + Python)
-- [main-loop-timing.md](main-loop-timing.md) - Main loop architecture, NiApp vtable, clock sources
-- [hardpoint-property-system.md](hardpoint-property-system.md) - COMPLETE: AddToSet, SetupProperties, CT_ type IDs
-- [ghidra-naming-passes.md](ghidra-naming-passes.md) - Function naming passes 5-9D (Phase 9D: vtable audit, 3 renames + major doc fixes, ~6973 named, ~38.2%)
-- [subsystem-vtable-map.md](subsystem-vtable-map.md) - Phase 8E: subsystem class hierarchy, 19 vtable addresses, 30-slot map
-- [weapon-class-hierarchy.md](weapon-class-hierarchy.md) - Phase 8J: weapon/projectile class hierarchy (86 renames)
-- [ui-class-hierarchy.md](ui-class-hierarchy.md) - Phase 8D: UI system classes (135 renames)
-- [function-map-validation-20260528.md](function-map-validation-20260528.md) - v5 validation: doc partition is exact (+0 in 18/20 cats, +1 in Cat 9 & 17); 18,249 in-body funcs (doc:18,247); Unwind=4692 EXACT
-- [rtti-catalog-validation-20260528.md](rtti-catalog-validation-20260528.md) - v5 validation: MSVC RTTI/NiRTTI hash table confirmed (117 regs EXACT); TG section has SYSTEMATIC ADDR ERR (cites mid-SWIG-ptr-string offsets)
-- [function-mapping-report-validation-20260528.md](function-mapping-report-validation-20260528.md) - v5: doc structurally stale; coverage 15,209/83% WRONG (truth 4,797/25.8%); Pass 1-8 renames absent; recommend Option A
-- [wire-container-class-identification-20260528.md](wire-container-class-identification-20260528.md) - WIRE-CONTAINER ID: 0x40-byte class FUN_006B82A0 / vtable 0x008958D0 is **TGMessage** (NOT TGBufferStream); SWIG new_TGMessage proof; 6+ derived subclasses (TGAck/TGBoot/etc.); slot[0]=0x32 is TGMessage base tag
+## Start here
+- [utopiamodule-flag-triplet-swig-oracle.md](utopiamodule-flag-triplet-swig-oracle.md) — **0x0097FA88/89/8A settled by SWIG**: shipped names `IsClient`/`IsMultiplayer`/`IsHost`. FA89↔FA8A were **transposed** (not a 3-cycle); FA88's name was right, its gloss wasn't — a **listen host has IsClient=1**
+- [host-authority-idiom.md](host-authority-idiom.md) — `(GameLive==0)||(IsHost!=0)` = the "am I authoritative?" gate. Repair + battery recharge are HOST-ONLY. Anti-cheat hash is LIVE. ship+0x2E4 = NetPlayerID
+- [merged-symbols-contamination.md](merged-symbols-contamination.md) — DO NOT re-apply `tools/merged/stbc_merged_symbols.csv`. Stream-method rotation REPAIRED; derived-class misnaming STILL UNFIXED (~150-230 of 315)
+- [utopiaapp-singleton-and-clock.md](utopiaapp-singleton-and-clock.md) — 0x009A09D0 = UtopiaApp singleton, NOT a "Clock object". +0x54 = realTime, not frameTime
+- [text-segment-origin-map.md](text-segment-origin-map.md) — whole-binary origin triage; .text link-order bands. Ghidra misses ~1,106 SWIG cast thunks
+- [key-functions.md](key-functions.md) — address tables: networking, ship/damage, engine, allocator
+- [engine-internals.md](engine-internals.md) — CRITICAL FLAGS (corrected), RTTI, NI/TG vtables, TGObject IDs, TGEvent
+- [gameplay-and-protocol.md](gameplay-and-protocol.md) — hardpoints, power, 0x1C, combat, TGMessage routing, GameSpy, cut content
+- [architecture.md](architecture.md) — detailed architecture notes
+- [server-computation-model.md](server-computation-model.md) — what the server COMPUTES vs RELAYS
 
-## TGObjPtrEvent System (2026-02-21, COMPLETE)
-- See [docs/protocol/tgobjptrevent-class.md](../../docs/protocol/tgobjptrevent-class.md)
-- Factory 0x010C, ctor 0x00403290, vtable 0x0088869C, size 0x2C, +0x28 = obj_ptr (TGObject ID)
-- Key types: ET_SUBSYSTEM_HIT(0x6B), ET_WEAPON_FIRED(0x7C), ET_STOP_FIRING_NOTIFY(0xDC)
+## Protocol & transport
+- [complete-opcode-table.md](complete-opcode-table.md) — full verified opcode table (41 + Python)
+- [transport-layer.md](transport-layer.md) — 7 factory types, wire formats, fragments
+- [object-recovery-protocol.md](object-recovery-protocol.md) — opcodes 0x1D/0x1E/0x1F
+- [pythonevent-egress-hosteventhandler.md](pythonevent-egress-hosteventhandler.md) — opcode 0x06 egress. HostEventHandler 0x006a1150 → "NoMe" group (0x008e5528). SUBSYSTEM_HIT never hits the wire
+- [wire-container-class-identification-20260528.md](wire-container-class-identification-20260528.md) — FUN_006B82A0 / vtable 0x008958D0 is TGMessage, not TGBufferStream
 
-## Hardpoint/Property System (2026-02-21, COMPLETE)
-- Properties attached via `AddToSet("Scene Root", prop)` — flat, order-independent
-- SetupProperties (0x005b3fb0): switch on CT_ type ID (0x812b-0x813f) creates subsystem objects
-- Parent-child is TYPE-BASED not order-based: LinkAllSubsystemsToParents walks list, checks IsA
-- Weapons: IsA 0x802a, then GetType -> 0x802c(phaser)->ship+0x2B8, 0x802d(pulse)->+0x2BC, 0x802e(tractor)->+0x2D4, 0x802f(torpedo)->+0x2B4
-- WST_ enum: 0=UNKNOWN, 1=PHASER, 2=TORPEDO, 3=PULSE, 4=TRACTOR
-- IsPrimary (+0x26): determines if subsystem gets ship primary pointer (last-wins if multiple)
-- PowerProperty: one per ship in practice; multiple would overwrite ship+0x2C4
+## Collision
+- [collision-storm-faa2-settings-byte.md](collision-storm-faa2-settings-byte.md) — **top hypothesis for the ~43 ev/s storm.** `DAT_0097FAA2` = Settings byte 2 = a **load-shedding master toggle** that replicates host→client into `MainWindow(8)+0xB4` (**W8**). We send 0 ⇒ every client runs the loosest collision cooldown (0.1s flat, LOOSE 170/228/343 ladder, no 1.333). **Refutes hypotheses (b) and (c).** Names: 0x005AF9C0 CollisionEffectHandler, 0x005AFAB0 HostCollisionEffectHandler, 0x005AE140 IsPlayerShip, 0x005AE170 GetTarget
+- [collision-dispatch-topology.md](collision-dispatch-topology.md) — CORRECTS collision-detection-system.md + collision-rate-limiting.md: 2 independent pipelines; gate is GameLive not IsHost
+- [collision-rate-limiter.md](collision-rate-limiter.md) — Ship__CheckCollisionRateLimit (0x005a22a0): per-pair timer, cooldown table, distance gates
+- [collision-damage.md](collision-damage.md)
 
-## TGMessage Routing (2026-02-17)
-- See [docs/protocol/tgmessage-routing.md](../../docs/protocol/tgmessage-routing.md) for FULL analysis
-- TWO SEPARATE TYPE SYSTEMS: Transport types (7 registered, 256 max) vs Game opcodes (payload)
-- RELAY-ALL: Host forwards ALL messages opaquely (no whitelist, no type inspection)
-- Star topology; MAX_MESSAGE_TYPES=0x2B(43); Python types: CHAT=0x2C, SCORE=0x37, END_GAME=0x38
+## AI
+- [ai-codeai-optimization-registry.md](ai-codeai-optimization-registry.md) — vtable +0x34 swaps a PreprocessingAI for a native C++ node by Python CLASS NAME; those 4 .py classes never run
+- [preprocessing-ai-status-pipeline.md](preprocessing-ai-status-pipeline.md) — PS_*/US_* enums, Update status map, DoPreprocessing time gate, ET_AI_DONE(0x800016)
 
-## RTTI / Type System
-- NO MSVC RTTI (/GR-); NiRTTI hash table at DAT_009a2b98; 117 factory registrations; ~670 classes
-- Full catalogs: [docs/engine/rtti-class-catalog.md], [docs/engine/nirtti-factory-catalog.md]
+## Subsystems
+- [targeting-system-audit-20260714.md](targeting-system-audit-20260714.md) — refutes targeting-system.md. 0x005B0BB0 = StopFiringAllWeapons; target change IS sent client→host; `_DAT_00888860` FABRICATED
+- [sensor-subsystem-event-layer.md](sensor-subsystem-event-layer.md) — sensor contacts are PLAYER-CENTRIC & client-side. Holds the SWIG const-table mining trick for exact ET_*/CT_* values
+- [shield-facing-index-map.md](shield-facing-index-map.md) — **SETTLED**: facing 0=+Y FRONT, 1=-Y REAR, 2=+Z TOP, 3=-Z BOTTOM, 4=-X LEFT, 5=+X RIGHT. The 0x0056A8D0 temp array is **{y,z,x}** — reading it as {x,y,z} gives a cyclic relabel. BC axes: +Y fore, +Z dorsal, +X starboard. GetOppositeShield is a shipped `i-1` bug
+- [shipsubsystem-base-layout.md](shipsubsystem-base-layout.md) — DEFINITIVE ShipSubsystem + SubsystemProperty field maps. +0x34 = condition RATIO; maxCondition = property+0x20
+- [phaser-beam-tessellator-and-glow.md](phaser-beam-tessellator-and-glow.md) — tube tessellator 0x004E5040; PhaserWidth (+0xD0) is dead; PhaserGraphic : NiNode
+- [phaser-beam-visual-pipeline.md](phaser-beam-visual-pipeline.md) — PhaserBeam 0x004E6AB0, 3-state machine. "0.9/0.6 draw depth" is SOUND VOLUME; 0x00575270 = PulseWeapon::GetDamageScale
+- [impulse-engine-subsystem.md](impulse-engine-subsystem.md) — GetCurMaxSpeed = cached +0xAC; GetMaxSpeed (0x00561230) = live formula
+- [in-system-warp.md](in-system-warp.md) — ship-navigation.md §4 substantially wrong. No ship+0x84. Gates on ImpulseEngine +0x2CC. Not replicated; driven from Python
+- [weaponproperty-0x54-and-phaserbank-0xd4.md](weaponproperty-0x54-and-phaserbank-0xd4.md) — WeaponProperty+0x54 = DamageRadiusFactor; PhaserBank+0xD4 dead. 0x005859D0 = IsCachedValidTarget
+- [torpedo-visual-controller.md](torpedo-visual-controller.md) — FUN_004F5520 = NiTimeController subclass; torp+0x168 = dynamic LIGHT. Disruptor gets NO controller
 
-## NI 3.1 Vtable Layout (CRITICAL)
-- See [docs/engine/netimmerse-vtables.md](../../docs/engine/netimmerse-vtables.md)
-- Slot 0 = GetRTTI (NOT dtor); slot 10 = dtor (+0x28)
-- NiObject:12 | NiObjectNET:12 | NiAVObject:39 | NiNode:43 | NiGeometry:64 | NiTriShape:68
+## Class hierarchies & naming
+- [objectclass-template-family-and-class-ids.md](objectclass-template-family-and-class-ids.md) — definitive 0x8003-0x802f class-ID table; ShipClass cached-subsystem map (+0x2B0..+0x2DC); ship+0x29C is an EXCLUSION list
+- [ghidra-naming-passes.md](ghidra-naming-passes.md) — naming passes 5-9D (~6973 named, ~38.2%)
+- [subsystem-vtable-map.md](subsystem-vtable-map.md) — 19 vtable addresses, 30-slot map
+- [tg-animation-layer.md](tg-animation-layer.md) — animation controller = `TGAnimBlender` (0x60 bytes); no reverse playback
+- [tg-action-layer.md](tg-action-layer.md) — TGAction family; vtable +0x40 Play/+0x44 Restart/+0x48 Skip/+0x4C Abort/+0x50 Completed
+- [character-class.md](character-class.md) — CharacterClass = 0x8016, NOT 0x8009 (=Torpedo); tgset-system.md is wrong
+- [bridge-crew-game-layer.md](bridge-crew-game-layer.md) — 79-slot CharacterClass vtable; DoHullDamage is PYTHON; 5 corrections
+- [bridge-camera-and-speech.md](bridge-camera-and-speech.md) — ZoomCameraObjectClass (0x80C0); speaking queue is PER-CHARACTER, no arbiter
+- [bridge-vfx-cpp-surface.md](bridge-vfx-cpp-surface.md) — no NiLight & no particle code in BridgeObjectClass; "lighting" = vertex-color LUT remap
+- [tg-ui-2d-draw-path.md](tg-ui-2d-draw-path.md) — the entire 2D/HUD/font draw path. DAT_00995A48 is TGMovieManager+0x48 (Bink HBINK), NOT a render-suppress flag
+- [bridge-viewscreen-render.md](bridge-viewscreen-render.md) — the viewscreen is NOT render-to-texture; 2nd full render through a cloned NiCamera
+- [weapon-class-hierarchy.md](weapon-class-hierarchy.md) — weapon/projectile classes
+- [torpedo-projectile-rendering.md](torpedo-projectile-rendering.md) — torpedo visuals are PYTHON, not NIF. No reload ticker — reload is a TIMESTAMP compare
+- [weapon-visual-effects.md](weapon-visual-effects.md) — 0x00575270 = PulseWeapon::GetDamageScale; the 0.9/0.6 is 3D sound volume
+- [ui-class-hierarchy.md](ui-class-hierarchy.md) · [hardpoint-property-system.md](hardpoint-property-system.md)
 
-## TG Hierarchy Vtable Layout (Phase 8B, updated Phase 9D)
-- See [docs/engine/tg-hierarchy-vtables.md](../../docs/engine/tg-hierarchy-vtables.md)
-- **DIFFERENT from NiObject**: TG slot 0 = scalar_deleting_dtor (NOT GetRTTI)
-- Ship does NOT inherit from NiObject; chain: TGObject->TGStreamedObject->TGStreamedObjectEx->TGEventHandlerObject->TGSceneObject->ObjectClass->PhysicsObjectClass->DamageableObject->Ship
-- **TGObject vtable at 0x00896278** (NOT 0x008963BC which was wrong — that's TGHashTable or similar)
-- Ship vtable at 0x00894340, 92 slots (0x170 bytes), object size 0x328
-- **CORRECTED**: DamageableObject ALSO has 92 slots; Ship does NOT add extra slots (both 92)
-- TG universal slot pattern: slot 1=GetTypeID(), slot 2=IsTypeID(int), slot 9=GetClassName(), slot 10=GetSwigTypeName(), slot 11=GetObjectPtrTypeName()
-- Key slots: 4/5=Write/ReadFromStream, 20=HandleEvent, 21=Update, 70=InitObject (DamageableObject__InitObject=0x005a2030), 72/73=Write/ReadStateUpdate, 80=RayIntersect, 82=CollisionTest_A, 84=CheckCollision, 85=ApplyCollisionDamage(DO)/CollisionDamageWrapper(Ship), 88/89=SetupProperties/LinkSubsystems, 90-91=dtors
-- 23 functions renamed across 8 TG hierarchy classes in Phase 8B; major slot corrections in Phase 9D
+## NetImmerse core
+- [ni-vtable-oracle-and-streaming-misnames.md](ni-vtable-oracle-and-streaming-misnames.md) — recover EVERY NI class vtable from the `B8 <&ms_RTTI> C3` GetRTTI stub in slot 0. DB class prefixes unreliable
+- [particle-system-tick.md](particle-system-tick.md) — the particle tick end to end. Update 0x007B1B90 → UpdateParticles 0x007B0330. NiGravity layout byte-exact
 
-## CRITICAL FLAGS
-- 0x0097FA88=IsClient(0=host), 0x0097FA89=IsHost(1=host), 0x0097FA8A=IsMultiplayer
+## Pipelines
+- [main-loop-timing.md](main-loop-timing.md) — main loop, NiApp vtable, clock sources
+- [renderer-surface-map.md](renderer-surface-map.md) — RENDERER RECON. NiD3DRender sizeof 0x2AC, vtable 0x00898984 (55 slots)
+- [renderer-slice-s1-ddraw-and-niapplication.md](renderer-slice-s1-ddraw-and-niapplication.md) — 0x007b7000-0x007bfcf0 is NiApplication, NOT DirectX
+- [d3d7-geometry-submission.md](d3d7-geometry-submission.md) — THE DRAW PATH → DrawIndexedPrimitiveVB. Double-buffered VB pool
+- [nid3drender-core.md](nid3drender-core.md) — the 55-slot NiD3DRender vtable + full 0x2AC struct map
+- [ni-scenegraph-culling-camera.md](ni-scenegraph-culling-camera.md) — THE CULL PIPELINE + NiCamera struct (0x224)
+- [renderer-pipeline-analysis.md](renderer-pipeline-analysis.md) · [nif-loading-pipeline.md](nif-loading-pipeline.md)
+- [ship-creation-callchain.md](ship-creation-callchain.md) · [subsystem-creation-analysis.md](subsystem-creation-analysis.md)
 
-## Main Loop & Timing (2026-02-20, COMPLETE)
-- See [main-loop-timing.md](main-loop-timing.md) for full details
-- PeekMessage busy loop (NiApplication pattern), NO Sleep in main loop
-- NiClock at 0x0099c6b0: timeGetTime() * 0.001f, optional QPC
-- Frame rate limiter (1/60) only gates rendering, NOT game logic
-- Stock dedicated = 100% CPU busy loop; our proxy = SetTimer ~60Hz
-- Frame budget scheduler (FUN_0046f420): 4 priority tiers, round-robin
+## Ghidra DB state
+- [ghidra-persisted-damage-vfx-names.md](ghidra-persisted-damage-vfx-names.md) — 25 damage-VFX renames LIVE in `~/stbc`. Holds the `get_xrefs_to` vtable-slot oracle. Key bodies have NO function object
 
-## Power Distribution (2026-02-18)
-- NO dedicated network message; propagates via StateUpdate 0x1C flag 0x20
-- Sign bit encoding: negative byte = subsystem OFF; 1% resolution, 0-125% range
-- See [docs/gameplay/power-system.md] for full analysis
+## Solved crashes
+- [crash-analysis.md](crash-analysis.md) — InitNetwork crash chain
+- [ebp-corruption-crash.md](ebp-corruption-crash.md) — EBP/RunPyCode (SOLVED)
+- [tgl-null-crash.md](tgl-null-crash.md) · [compressed-vector-crash.md](compressed-vector-crash.md)
+- [boot-player-analysis.md](boot-player-analysis.md) · [initnet-duplicates.md](initnet-duplicates.md) · [ship-0x140-analysis.md](ship-0x140-analysis.md)
 
-## Power Mode Assignments (2026-02-21, COMPLETE)
-- PoweredSubsystem+0xA0 = powerMode: 0=main-first, 1=backup-first, 2=backup-only
-- CloakingSubsystem: mode 2 (backup-only); TractorBeamSystem: mode 1 (backup-first); all others: mode 0
+## Doc validation (v5 campaign, 2026-05-28)
+- [function-map-validation-20260528.md](function-map-validation-20260528.md) — partition exact; 18,249 in-body funcs
+- [rtti-catalog-validation-20260528.md](rtti-catalog-validation-20260528.md) — 117 regs EXACT; TG section has systematic address error
+- [function-mapping-report-validation-20260528.md](function-mapping-report-validation-20260528.md) — doc stale; true coverage 4,797/25.8% (not 83%)
 
-## 0x1C State Update & Subsystem Wire Format (2026-02-18)
-- See [docs/protocol/stateupdate-subsystem-wire-format.md](../../docs/protocol/stateupdate-subsystem-wire-format.md)
-- Flag 0x20 = round-robin subsystem health; linked list order (no fixed index)
-- 3 WriteState variants: Base(0x0056d320), PoweredSS(0x00562960), PowerSS(0x005644b0)
-- 10-byte budget per tick; Sovereign has 11 top-level (not 33)
-- OpenBC parity note (2026-02-26): `server_dispatch.c` relays client `0x1C` payload bytes unchanged (unreliable) except pure `dirty==0x20` is dropped; server-auth health `0x20` is regenerated via `bc_ship_build_health_update` from `ser_list`.
+## Audits (2026-07-13 unless noted; each re-audits a published doc)
+- [self-destruct-audit-20260714.md](self-destruct-audit-20260714.md) — 0x005AF5F0 = DestroySystem, 0x005AF4A0 = DamageSystem. ship+0x2C4 = Hull; +0x2E9 Invincible/+0x2EA Hurtable/+0x2E4 NetPlayerID
+- [hp-damage-pipeline.md](hp-damage-pipeline.md) — the REAL HP pipeline. All HP = subsystem condition (+0x30); sole decrementer DamageSystem 0x005AF4A0
+- [visible-damage-vs-hp-damage.md](visible-damage-vs-hp-damage.md) — DoDamage/ProcessDamage/DamageVolume is the COSMETIC geometry system, not HP
+- [niavobject-transform-and-damage-adjudication-20260714.md](niavobject-transform-and-damage-adjudication-20260714.md) — NiAVObject+0x94 = world SCALE, not bounding radius. Kills damage-system.md's normalization box. Carve/debris is SP-only → real per-life leak in MP
+- [visible-damage-geometry-consumer.md](visible-damage-geometry-consumer.md) — REAL MESH DESTRUCTION, not decals. Voxel carve → triangle deletion → debris spawn. ship+0x140 written at 0x00591AEA
+- [damage-system-audit-20260713.md](damage-system-audit-20260713.md) — newest damage word. 0x00593C10 = ApplySplashDamage; all 6 "byte-confirmed" DAT_ floats were FABRICATED
+- [shield-system-audit-20260714.md](shield-system-audit-20260714.md) — newest shield word. ShieldClass settled via SWIG; 6 residual defects
+- [shield-damage-adversarial-audit-20260713.md](shield-damage-adversarial-audit-20260713.md) — WeaponHitEvent field map; corpus hole: 4,170 LAB_ symbols have no body — "no caller found" proves nothing
+- [shield-system-audit-20260713.md](shield-system-audit-20260713.md) — superseded by the 2026-07-14 memo where they disagree
+- [collision-shield-damage-audit.md](collision-shield-damage-audit.md) — collision-shield-interaction.md thesis FALSE; collision HP path = FUN_005AFAD0
+- [weapon-system-audit-20260713.md](weapon-system-audit-20260713.md) — Weapon vtable slots +0x78..+0x84 SWIG-settled; BeamFire serializer 0x00575480
+- [weapon-repair-audit-20260713.md](weapon-repair-audit-20260713.md) — Weapon vtable 0x00893834; CanFire = vtable+0x84
+- [phaser-system-audit-20260713.md](phaser-system-audit-20260713.md) — three "power" fields conflated; ShipSubsystem+0x34 = ConditionPercentage
+- [tractor-and-explosion-audit.md](tractor-and-explosion-audit.md) — tractor dispatch FUN_0057f8c0; Explosion 0x29 wire is RADIUS-then-DAMAGE
+- [tractor-beam-audit-20260713.md](tractor-beam-audit-20260713.md) — System/Projector +0xF0..+0xFC offset collision
+- [repair-system-audit-20260713.md](repair-system-audit-20260713.md) — RepairSubsystem::Update absent from corpus (recovered — see host-authority-idiom.md); ShipSubsystem+0x44 = Invincible
+- [swig-name-recovery-technique.md](swig-name-recovery-technique.md) — the method: mine SWIG wrappers in `07_audio_input.c` for names, offsets, vtable slots
 
-## Client Join Sequence
-- 0x00 (settings) -> 0x01 (GameInit) -> 0x35 (MISSION_INIT) -> 0x37 (SCORE)
-
-## Multiplayer Mission Infrastructure (2026-02-21, COMPLETE)
-- See [docs/architecture/multiplayer-mission-infrastructure.md](../../docs/architecture/multiplayer-mission-infrastructure.md)
-- TWO network groups: "NoMe" (all except self) and "Forward" (all)
-- MultiplayerGame ctor (0x0069e590): 16 player slots (0x18 bytes each at +0x74)
-- Player slot: +0x04=active, +0x08=connID, +0x10=baseObjID (N*0x40000+0x3FFFFFFF)
-- maxPlayers at +0x1FC, readyForNewPlayers at +0x1F8
-
-## Memory Allocator
-- FUN_00717840=NiAlloc (4-byte size header), FUN_00717960=NiFree, FUN_007179c0=NiRealloc
-- Small allocs (<=0x80) use pool; large use CRT malloc; [ptr-4] corruption = fatal
-
-## TGObject ID System (2026-02-20)
-- ALL game objects (ships, subsystems, events) inherit from TGObject (FUN_006f0a70)
-- `obj+0x04` = unique network object ID, auto-assigned from global counter DAT_0095b078
-- `DAT_0099a67c` = global hash table: objectID -> object pointer
-- `FUN_006f0ee0` = hash lookup by ID (returns object ptr or NULL)
-- Subsystem IDs are NOT derived from ship base ID; they are sequential from global counter
-- See [docs/gameplay/repair-event-object-ids.md](../../docs/gameplay/repair-event-object-ids.md)
-
-## TGEvent System (2026-02-20, EXPANDED 2026-02-24)
-- TGEvent (0x28 bytes): +0x08=source, +0x0C=dest, +0x10=eventType
-- TGCharEvent (0x2C bytes, factory 0x10C): +0x28=charData
-- TGEventManager (0x0097f838): singleton, PostEvent -> ProcessEvent + broadcast
-- See [ghidra-naming-passes.md](ghidra-naming-passes.md) Pass 8C for complete function table
-
-## Key Functions
-| Address | Name | Role |
-|---------|------|------|
-| 0x006a1b10 | ChecksumCompleteHandler | Sends 0x00 + 0x01 |
-| 0x006a1e70 | NewPlayerInGameHandler | InitNetwork + replicates objects |
-| 0x00504c10 | MW::ReceiveMessageHandler | Client: dispatches 0x00/0x01/0x16 |
-| 0x0069f620 | MP game object processor | Deserializes game objects from network |
-| 0x006d1e10 | TGLFile::FindEntry | NULL this -> patched |
-| 0x005b17f0 | Ship_WriteStateUpdate | Pos/orient/subsys/weapons to stream |
-| 0x005b21c0 | Ship_ReadStateUpdate | Receives state update |
-| 0x005b3e20 | Ship_LinkAllSubsystemsToParents | Moves children from 0x284 to parents |
-| 0x005b5030 | Ship_LinkSubsystemToParent | Identifies parent, AddChild |
-| 0x006b4c10 | TGNetwork::SendTGMessage | __thiscall(this, targetID, msg, opt) |
-| 0x006b4560 | TGWinsockNetwork::Update | Main loop: send/receive/events |
-| 0x0069e590 | MultiplayerGame ctor | "NoMe"/"Forward" groups, all handlers |
-| 0x0043b4f0 | UtopiaApp::MainTick | Clock, timers, events, scheduler, scene |
-| 0x006cdd20 | UtopiaApp::OnIdle | UpdateTime, frame limiter, sound, states |
-| 0x007b8790 | NiApp::Process | PeekMessage loop (NOT overridden by BC) |
-| 0x0071a9e0 | NiClock::Update | timeGetTime/QPC delta computation |
-| 0x006dc490 | TGTimerManager::Update | Walk sorted timer list, fire expired |
-| 0x0046f420 | FrameBudgetScheduler | 16-sample ring, 4 priority tiers |
-| 0x00504d30 | SettingsHandler (0x00) | Parse game settings, mission name, clock sync |
-| 0x00504f10 | CreateMultiplayerGame (0x01) | AI.Setup.GameInit + MPGame ctor + mission load |
-| 0x0069ebb0 | MultiplayerGame dtor | Cleanup groups, handlers |
-| 0x0069efc0 | InitializeAllSlots | Loop 0-15, init player slots |
-| 0x0069efe0 | RegisterHandlerNames | Debug names for 29 handlers |
-| 0x006a0080 | ExplosionHandler (0x29) | AoE damage: objID+CompVec4+CF16+CF16 |
-| 0x006a01b0 | HostMsgHandler (0x13) | Self-destruct via PowerSubsystem |
-| 0x0050d070 | TopWindow::SelfDestructHandler | Ctrl+D handler: SP/host=direct, client=send 0x13 |
-| 0x005af5f0 | DoDamageToSelf | __thiscall(ship*, powerSS*): maxHP damage to reactor |
-| 0x005af4a0 | DoDamageToSelf_Inner | Actual damage: force_kill, GodMode gate, cascade |
-| 0x005afea0 | ShipDeathHandler | Fires ET_OBJECT_EXPLODING (0x0080004E) after death |
-| 0x0056c310 | GetMaxHP | __fastcall(ss*): reads property+0x20 via ss+0x18 |
-| 0x0056c330 | IsDead | __fastcall(ss*): reads death flag at property+0x24 |
-| 0x0056c470 | SetCondition | __thiscall(ss*, float): set HP, fire SUBSYSTEM_HIT |
-| 0x006a05e0 | EnterSetHandler (0x1F) | Map/set transition |
-| 0x006a1150 | HostEventHandler | Serialize event -> "NoMe" group |
-| 0x006a1240 | ObjectExplodingHandler | MP: forward to "NoMe"; SP: apply visual |
-| 0x006a7770 | InitPlayerSlot | Set baseObjID=N*0x40000+0x3FFFFFFF |
-| 0x006b4de0 | SendTGMessageToGroup | Send to named group |
-| 0x006b70d0 | TGNetwork_AddGroup | Create/register network group |
-| 0x006f8490 | ImportAndGetAttr | Import Python module + getattr |
-| 0x006f8650 | GetPythonVariable | Read Python var into C |
-| 0x006f8ab0 | TG_CallPythonFunction | Call Python function from C++ |
-
-## Solved Crashes & Fixes (see topic files)
-- TGL FindEntry NULL: [tgl-null-crash.md]; Compressed vector: [compressed-vector-crash.md]
-- Boot player: [boot-player-analysis.md]; InitNetwork dupes: [initnet-duplicates.md]
-- Collision damage: [collision-damage.md]; Ship+0x140 NULL: [ship-0x140-analysis.md]
-
-## Key Pipelines (see topic files)
-- Renderer: [renderer-pipeline-analysis.md]; NIF: [nif-loading-pipeline.md]
-- Ship creation: [ship-creation-callchain.md]; Subsystems: [subsystem-creation-analysis.md]
-- Ship Creation: FUN_0069f620 -> FUN_005a1f50 -> FUN_005b0e80 (vtable, InitObject)
-
-## GameSpy & LAN Discovery (2026-02-16)
-- Game "bcommander", key "Nm3aZ9"; LAN: UDP `\status\` to 255.255.255.255:22101-22201
-- See [docs/networking/gamespy-discovery.md], [docs/networking/gamespy-crypto-analysis.md]
-
-## Self-Destruct Pipeline (2026-02-21, COMPLETE)
-- See [docs/gameplay/self-destruct-pipeline.md](../../docs/gameplay/self-destruct-pipeline.md)
-- Ctrl+D -> opcode 0x13 -> DoDamageToSelf(0x005af5f0) -> PowerSubsystem maxHP damage
-
-## Game Flow Class Hierarchy (2026-02-24, COMPLETE)
-- PlayWindow = "Game" in SWIG (g_TopWindow), vtable 0x008887e8, +0x54=playerShip, +0x60=godMode
-- PlayWindow -> MultiplayerGame (vtable 0x0088b480)
-- TWO PlayWindow classes: PlayWindow(0x00405c10)=game state vs PlayViewWindow(0x004fc480)=UI
-
-## Cut Content (2026-02-16)
-- See [docs/analysis/cut-content-analysis.md](../../docs/analysis/cut-content-analysis.md)
-- TestMenuState=2: debug cheats. Self-destruct (Ctrl+D). Tractor docking (6 modes). Opcodes 0x04/0x05 dead.
-
-## Combat Systems (2026-02-17, see docs/)
-- **Repair**: [docs/gameplay/repair-tractor-analysis.md] - NO queue limit (OpenBC wrong); multi-team simultaneous
-- **Tractor**: Same doc - multiplicative drag (OpenBC additive WRONG); NO direct damage; 6 modes
-- **Weapons**: [docs/gameplay/weapon-firing-mechanics.md] - Phaser charge/discharge; torpedo reload/type-switch
-- **Cloak**: [docs/gameplay/cloaking-state-machine.md] - States 0/2/3/5 (not 0/1/2/3); OpenBC WRONG
-- **Shields**: [docs/gameplay/shield-system.md] - 6-facing ellipsoid; area vs directed absorption
-- **Collision**: [docs/gameplay/collision-detection-system.md] - 3-tier; client-authoritative
-- **CF16**: [docs/protocol/cf16-precision-analysis.md] - [sign:1][scale:3][mantissa:12]; BASE=0.001, MULT=10.0
-
-## Fragmented Reliable ACK Bug (2026-02-19)
-- See [docs/networking/fragmented-ack-bug.md](../../docs/networking/fragmented-ack-bug.md)
-- All static code paths verified correct; bug requires runtime instrumentation
-- ACK factory at 0x006bd1f0 (NOT in Ghidra func DB; decompiled via objdump)
-
-## Ghidra Workarounds
-- Some vtable entries NOT in Ghidra function DB; use objdump raw disasm
-- `i686-w64-mingw32-objdump -d -M intel --start-address=X --stop-address=Y stbc.exe`
-- DAT_0088b9c0 = 1.0 as DOUBLE (8 bytes); `fcomp QWORD PTR` reads double not float
-- 0x0078xxxx = Python 1.5.2 Parser (NOT NIF): FUN_007840f0=PyNode_AddChild
+## Standing lessons
+- **Published docs can be wrong.** Many `docs/` files carry pre-v5 errors (inverted flag names, invented branches, misread call direction). Verify against `reference/decompiled/` before building on any claim. **Never verify a doc against another doc.**
+- **Ghidra loses args.** Functions decompiled as taking 1 param often take 2 — call sites reveal the truth. Duplicated virtual-call lines in a dispatcher usually mean Ghidra collapsed two object pointers into one variable.
+- **Float DAT_ addresses are usually unverifiable from the decompile** (Ghidra inlines them as literals). Read the bytes out of the PE with pefile, or say you can't.
+- **`18_data_tables.c` has NO vtable byte dumps.** Any "slot N = 0x…" claim is unverifiable from `reference/decompiled/`. Only slot 0 is inferable. To read a real vtable, dump it from the PE.
+- **An "address gap missing from all 19 decompiled files" usually means Ghidra has NO FUNCTION there** — auto-analysis skips code reachable only via vtable DATA pointers. GhidraMCP 1.4 has **no create_function endpoint**. **Workaround: raw-disassemble the PE yourself.** `stbc.exe` is at `/Users/mward/Downloads/Bridge Commander/stbc.exe` (**this is the DEMO 1.0 build, 6,164,543 bytes — not retail v1.1**; spot-check a known function's bytes against the corpus before trusting an address). `file_offset = VA - 0x400000` per section; pip capstone+pefile into a venv (PEP 668 blocks a bare pip install). Do NOT name the helper script `dis.py` — it shadows the stdlib `dis` that capstone imports.
+- **TG class-name oracle: vtable slot 9 (+0x24) = GetClassName()**, returns a literal string. `get_xrefs_from(<slot9 addr>)` names any TG class in one call.
+- **`reference/decompiled/` carries merged real symbols.** Grepping `FUN_<addr>` can return zero hits for a function that exists under a real name. Locate by the `// ====== 0x<addr>` header first.
+- **When a "type ID" is passed to something that immediately strlen's it, it's a STRING.** Several BC "type id" fields are really Python module names — the game defers whole subsystems to script.

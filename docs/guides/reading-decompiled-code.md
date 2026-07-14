@@ -113,9 +113,9 @@ DAT_0097fa88 = 0;
 
 | Symbol | What |
 |--------|------|
-| `DAT_0097fa88` | IsClient flag |
-| `DAT_0097fa89` | IsHost flag |
-| `DAT_0097fa8a` | IsMultiplayer flag |
+| `DAT_0097fa88` | **HasLocalPlayer** flag (shipped name: `IsClient`) — 1 on a client AND a listen host; 0 only on a dedicated server |
+| `DAT_0097fa89` | **GameLive** flag (shipped name: `IsMultiplayer`) — 1 = a live MP game is running |
+| `DAT_0097fa8a` | **IsHost** flag — 1 = host **or single-player**; 0 = client |
 | `DAT_0097e238` | TopWindow pointer |
 | `DAT_009a09d0` | Clock object pointer |
 
@@ -174,6 +174,6 @@ The magic number `0x8137` is likely a hash or type ID. BC uses hash-based type c
 
 1. **Start from known addresses** — if you know a function's address from a crash or patch, search for it directly
 2. **Follow the call chain up** — use `grep` to find callers of a function (`grep "FUN_005b17f0" reference/decompiled/*.c`)
-3. **Map constants to meaning** — keep the Key Globals table open while reading; `DAT_0097fa88` is much more meaningful as "IsClient"
+3. **Map constants to meaning** — keep the Key Globals table open while reading; `DAT_0097fa88` is much more meaningful as "HasLocalPlayer". (Careful: the *shipped* name really is `IsClient`, but it is a misnomer — the byte is 1 on a listen host too. It is 0 only on a dedicated server.)
 4. **Trust the structure, not the variable names** — `iVar2` tells you nothing, but `*(int*)(this + 0x78)` tells you it's reading offset 0x78 from an object
 5. **Cross-reference with runtime behavior** — when Ghidra's decompilation is ambiguous, check what the function actually does by looking at packet traces or log output at runtime

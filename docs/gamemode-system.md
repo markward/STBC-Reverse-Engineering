@@ -122,7 +122,7 @@ evidence:
     function: FUN_005AFEA0
     completeness: medium
     confidence: high
-    note: "Explode-and-post helper. HOST gate via DAT_0097fa89; reads killer arg's +0x2E4 (now confirmed as NetPlayerID) and stores into the constructed ObjectExplodingEvent's firingPlayerID slot. Confirms SCORE_CHANGE attribution path is architecturally correct."
+    note: "Explode-and-post helper. two-arm gate: outside a live MP game (GameLive / 0x0097fa89 clear) it resolves the local player ship; IN a live MP game it proceeds only on the HOST (IsHost / DAT_0097fa8a). 0x0097fa89 is the MP gate, NOT the host gate; reads killer arg's +0x2E4 (now confirmed as NetPlayerID) and stores into the constructed ObjectExplodingEvent's firingPlayerID slot. Confirms SCORE_CHANGE attribution path is architecturally correct."
   - claim: "Collision damage cascade: CollisionEffectHandler -> Ship__HostCollisionEffectHandler -> FUN_005AFD70 -> FUN_005AF4A0 -> FUN_005AFEA0 (with killerShip arg)"
     address: 0x005AFAD0
     function: Ship__HostCollisionEffectHandler

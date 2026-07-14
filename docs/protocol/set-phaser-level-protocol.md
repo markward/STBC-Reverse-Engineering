@@ -83,7 +83,7 @@ evidence:
     function: MultiplayerGame__SendEventMessage
     completeness: medium
     confidence: high
-    note: "Allocates TGMessage(0x40), sets msg+0x3A = 1 (reliable). Branches on DAT_0097fa8a (IsMultiplayer): SendToGroup with `\"NoMe\"` (0x008E5528) vs SendTGMessage to host peer."
+    note: "Allocates TGMessage(0x40), sets msg+0x3A = 1 (reliable). Branches on DAT_0097fa8a (**IsHost**): HOST -> SendTGMessageToGroup(`\"NoMe\"`, 0x008E5528) fans out to every peer but itself; CLIENT -> SendTGMessage(network+0x20 = the host peer) unicasts upstream. This single branch IS the star topology."
   - claim: '"NoMe" relay group string at 0x008E5528'
     address: 0x008E5528
     function: (data string)
@@ -364,7 +364,7 @@ SendEventMessage(TGEvent* event, byte opcode):
   5. Allocate TGMessage (NiAlloc 0x40 bytes)
   6. Copy data into message: [opcode_byte][stream_data] (total = position + 1)
   7. Mark message as reliable (msg+0x3A = 1)
-  8. If IsMultiplayer (DAT_0097fa8a): SendTGMessageToGroup("NoMe" @ 0x008E5528)
+  8. If **IsHost** (DAT_0097fa8a != 0): host fans out to "NoMe"; else (CLIENT): unicast to the host peer at network+0x20: SendTGMessageToGroup("NoMe" @ 0x008E5528)
      Else: SendTGMessage to host peer
 ```
 

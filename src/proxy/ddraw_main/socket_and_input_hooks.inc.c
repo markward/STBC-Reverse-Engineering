@@ -216,9 +216,21 @@ static void StartManualInputTimer(void) {
  *   mpg       - MultiplayerGame pointer (0 = no game)
  *   players   - WSN player count
  *   conn      - WSN connection state (2=host, 3=client)
- *   isCli     - IsClient byte at 0x0097FA88 (0=host, 1=client)
- *   isHost    - IsHost byte at 0x0097FA89 (1=host, 0=client)
- *   isMp      - IsMultiplayer byte at 0x0097FA8A
+ *   isCli     - HasLocalPlayer byte at 0x0097FA88 (shipped name: IsClient).
+ *               1 = this process owns a local player ship (client OR listen host);
+ *               0 = dedicated server. It is NOT "am I a client".
+ *   isHost    - GameLive byte at 0x0097FA89 (shipped name: IsMultiplayer).
+ *               1 = a live MP game is running; 0 = SP or pre-game.
+ *               NOTE: the column name is a historical misnomer, kept only so old
+ *               tick_trace.log files stay parseable. It is NOT the host flag.
+ *   isMp      - IsHost byte at 0x0097FA8A (shipped name: IsHost).
+ *               1 = host or single-player; 0 = client. THIS is the host flag.
+ *               NOTE: also a historical misnomer -- see isHost above.
+ *
+ *   !! The isHost/isMp column NAMES are SWAPPED with respect to their meanings. !!
+ *   The bytes logged are correct; only the labels are wrong, and they are frozen
+ *   for log-format compatibility. When reading tick_trace.log: to ask "am I the
+ *   host?", read the *isMp* column. See docs/guides/flag-label-cascade-sweep.md.
  *   mpgB0     - MPG+0xB0 (object gate for message processing)
  *   mpg1F8    - MPG+0x1F8 (ReadyForNewPlayers)
  *   emQ       - Event manager queue counter

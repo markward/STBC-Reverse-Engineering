@@ -45,12 +45,12 @@ evidence:
     effective: 40.9
     confidence: high
     note: "Body 0x005b6c10..0x005b6c94. Renamed + plate this pass."
-  - claim: "Sender Ship__WriteStateUpdate at 0x005b17f0 emits has_hash bit only when !isMultiplayer; the wire hash is (hash >> 16) ^ (hash & 0xFFFF) — a 16-bit XOR fold"
+  - claim: "Sender Ship__WriteStateUpdate at 0x005b17f0 emits has_hash bit only when !IsHost (i.e. ONLY CLIENTS emit it); the wire hash is (hash >> 16) ^ (hash & 0xFFFF) — a 16-bit XOR fold"
     address: 0x005b1d96
     function: Ship__WriteStateUpdate
     confidence: high
     note: "Disasm anchor 0x005b1d96..0x005b1dc1: TEST BL,BL; PUSH 0x1; CALL WriteBit (0x006cf770); LEA ECX,[ESI+0x27c]; CALL 0x005b5eb0; SAR EDX,0x10; XOR EAX,EDX; CALL WriteShort (0x006cf7f0). BL = bVar19 set at 0x005b1906."
-  - claim: "Receiver Ship__ReadStateUpdate at 0x005b21c0 validates the hash only when isMultiplayer; on mismatch it posts event_type 0x008000F6 (ET_BOOT_PLAYER) at event+0x10"
+  - claim: "Receiver Ship__ReadStateUpdate at 0x005b21c0 validates the hash only when IsHost (i.e. ONLY THE HOST validates); on mismatch it posts event_type 0x008000F6 (ET_BOOT_PLAYER) at event+0x10"
     address: 0x005b2311
     function: Ship__ReadStateUpdate
     confidence: high
@@ -89,12 +89,12 @@ evidence:
     function: Ship__ReadStateUpdate
     confidence: high
     note: "Send-side event POSTING (command-style), not wire-side deserialization. Matches the leaf #18 command-message-bypasses-TGFactory pattern. Cross-link: objnotfound-requestobj-enterset-wire-format.md (Clar1 Command Messages vs Event Messages)."
-  - claim: "PatchSubsystemHashCheck at 0x005b22b5 (binary patch in src/proxy/ddraw_main/binary_patches_and_python_bridge.inc.c) is safe because stock gameplay never reaches the hash mismatch path — sender emits has_hash=0 in MP"
+  - claim: "PatchSubsystemHashCheck at 0x005b22b5 is LOAD-BEARING, not a safety no-op. 0x005b22b5 is the CALL to the hash fn INSIDE the host-side validation path, followed by the 16-bit fold, the compare, and the JZ that skips the boot event. The path executes on every client absolute-position update (>=1/sec)."
     address: 0x005b22b5
     function: null
     confidence: high
-    note: "Mutually exclusive gates -> dead code in MP confirmed."
-  - claim: "DAT_0097fa8a is IsMultiplayer (byte); DAT_0097f838 is TGEventManager singleton; DAT_009878cc is MultiplayerWindow singleton"
+    note: "CORRECTED 2026-07-14 — REVERSES the prior claim. The prior 'safe because stock never reaches this path / dead code in MP confirmed' rested entirely on mislabeling DAT_0097fa8a as IsMultiplayer; it is IsHost. Sender gate (!IsHost = client) and receiver gate (IsHost) are COMPLEMENTS, not mutually exclusive. The observed false kicks were never consistent with dead code — that was the tell. LATENT HOLE: the cave tests ship+0x284 (subsystem linked list) but the hash actually reads the cached pointer array at ship+0x2B0..+0x2DC (root ship+0x27C); they correlate today but a populated list with unpopulated cached slots would still false-kick."
+  - claim: "DAT_0097fa8a is **IsHost** (byte; 1=host or SP, 0=client) — NOT IsMultiplayer [CORRECTED 2026-07-14]; DAT_0097f838 is TGEventManager singleton; DAT_009878cc is MultiplayerWindow singleton"
     address: 0x0097fa8a
     function: null
     confidence: high
@@ -124,9 +124,24 @@ supersedes:
 
 ## Overview
 
-The subsystem integrity hash is a tamper-detection system that hashes all ship subsystem property values (health, weapon stats, shield facings, etc.) into a 32-bit checksum, XOR-folded to 16 bits for wire transmission. It was designed to detect client-side cheating by comparing a locally-computed hash against the one received in StateUpdate packets.
+The subsystem integrity hash is a tamper-detection system that hashes ship subsystem **property**
+(hardpoint) values into a 32-bit checksum, XOR-folded to 16 bits for wire transmission. It detects
+client-side cheating by comparing a host-computed hash against the one received in StateUpdate packets.
 
-**Dead code in multiplayer**: The sender (`Ship__WriteStateUpdate` at 0x005b17f0) only writes the hash when `isMultiplayer == 0` (single-player). The receiver (`Ship__ReadStateUpdate` at 0x005b21c0) only validates it when `isMultiplayer == 1` (multiplayer). These conditions are mutually exclusive in stock gameplay — the hash is never sent AND checked in the same session. This is proven byte-by-byte below.
+> [!WARNING]
+> **LIVE IN MULTIPLAYER — corrected 2026-07-14. The previous "dead code in multiplayer" conclusion was
+> wrong.** It rested entirely on mislabeling the gate global `DAT_0097fa8a` as `IsMultiplayer`; it is
+> actually **`IsHost`**. With the correct label, the sender gate (`!IsHost` = *I am a client*) and the
+> receiver gate (`IsHost`) are complements, not mutually exclusive: **every client emits the hash on
+> every absolute-position update, and the host validates it — at least once per second, per ship.**
+>
+> All mechanical claims in this document (offsets, gates, wire encoding, hash algorithm, magic
+> constants, kick path) are correct and unchanged. Only the flag's *name* was wrong — and that one
+> mislabel inverted the conclusion. See [§ THE HASH IS LIVE](#dead-code-proof--the-hash-is-live-corrected-2026-07-14).
+>
+> **Consequence for this project:** `PatchSubsystemHashCheck` (0x005b22b5) is **load-bearing**, not a
+> safety no-op. It sits inside the live validation path and is what prevents our dedicated server from
+> booting every player who joins.
 
 ### Function Table
 
@@ -139,8 +154,8 @@ The subsystem integrity hash is a tamper-detection system that hashes all ship s
 | 0x005b5eb0 | `ComputeSubsystemIntegrityHash` | `uint32_t __fastcall(void* container)` | 12 slots in fixed order, type-specific extras |
 | 0x005b6330 | `HashWeaponSystem` | `float(ShipSubsystem* weaponSys)` | base + 2 booleans + per-child dispatch + torpedo data |
 | 0x005b6560 | `HashIndividualWeapon` | `float(EnergyWeapon* weapon)` | 5-way type dispatch per weapon |
-| 0x005b17f0 | `Ship__WriteStateUpdate` (sender) | — | Writes hash only when `!isMultiplayer` AND flag 0x01 |
-| 0x005b21c0 | `Ship__ReadStateUpdate` (receiver) | — | Checks hash only when `isMultiplayer` AND `has_hash != 0` |
+| 0x005b17f0 | `Ship__WriteStateUpdate` (sender) | — | Writes hash when `!IsHost` (**client**) AND flag 0x01 |
+| 0x005b21c0 | `Ship__ReadStateUpdate` (receiver) | — | Checks hash when `IsHost` (**host**) AND `has_hash != 0` |
 | 0x00506170 | `MultiplayerWindow_BootPlayerHandler` | — | Kick path target — CREATED in Ghidra this pass |
 
 ---
@@ -475,7 +490,7 @@ Inside the StateUpdate writer, within the flag 0x01 (POSITION_ABSOLUTE) block. D
 Equivalent C:
 
 ```c
-bVar19 = DAT_0097fa8a == '\0';   // bVar19 = !isMultiplayer
+bVar19 = DAT_0097fa8a == '\0';   // bVar19 = !IsHost  ==  "I am a CLIENT"
 
 // ... within flag 0x01 processing:
 if (bVar19) {     // NOT multiplayer (single-player only)
@@ -487,7 +502,7 @@ if (bVar19) {     // NOT multiplayer (single-player only)
 }
 ```
 
-**The hash is ONLY written when `isMultiplayer == 0` (single-player mode)**. In multiplayer, `has_subsystem_hash` is always 0.
+**The hash is written when `IsHost == 0` — i.e. by every CLIENT, in every multiplayer session.** [CORRECTED 2026-07-14: this passage previously read "only in single-player mode", which inverted the feature.] A host writes `has_subsystem_hash = 0`.
 
 ### Clar-4 — SAR is signed; wire-identical to unsigned shift
 
@@ -518,7 +533,7 @@ uint8_t hasHash = ReadByte(stream);
 if (hasHash != 0) {
     uint16_t receivedHash = ReadShort(stream);
 
-    if (isMultiplayer) {  // DAT_0097fa8a != 0
+    if (IsHost) {  // DAT_0097fa8a != 0  -- only the HOST validates
         uint32_t localHash = ComputeSubsystemIntegrityHash((int)this + 0x27C);
         uint16_t localWire = (uint16_t)(localHash >> 16) ^ (uint16_t)(localHash & 0xFFFF);
 
@@ -590,7 +605,7 @@ StateUpdate receiver detects hash mismatch
     -> PostEvent(ET_BOOT_PLAYER = 0x008000F6, playerSlot)
         -> TGEventManager singleton at DAT_0097f838 dispatches
             -> MultiplayerWindow_BootPlayerHandler at 0x00506170
-                -> reads DAT_0097fa8a (IsMultiplayer gate)
+                -> reads DAT_0097fa8a (IsHost gate)
                 -> TGAlloc 0x44 bytes (TGBootPlayerMessage)
                 -> sets [ESI+0x40] = 0x4 at 0x005061CD  (reason=4 = BOOT_REASON_INTEGRITY)
                 -> broadcast TGBootPlayerMessage
@@ -601,16 +616,84 @@ StateUpdate receiver detects hash mismatch
 
 ---
 
-## Dead Code Proof
+## ~~Dead Code Proof~~ → THE HASH IS LIVE (corrected 2026-07-14)
 
-| Mode | Sender writes hash? | Receiver checks hash? | Outcome |
-|------|---------------------|-----------------------|---------|
-| Single-player | YES (has_hash=1, hash16 follows) | NO (isMultiplayer is false) | Hash sent but ignored |
-| Multiplayer | NO (has_hash=0) | YES (would check if has_hash were 1) | Check never reached |
+> [!WARNING]
+> **The "dead code in multiplayer" conclusion was WRONG, and it was wrong for exactly one reason: the
+> gate global `DAT_0097fa8a` was mislabeled `IsMultiplayer`. It is `IsHost`.** Every mechanical claim in
+> this document — the offsets, the gates, the wire encoding, the hash algorithm, the six magic
+> constants, the kick path — is correct and survives. Only the *name* of the flag was wrong, and that
+> single mislabel inverted the conclusion. This is precisely the cascade CLAUDE.md warns about in its
+> Key Globals note.
 
-The sender and receiver conditions are mutually exclusive. The subsystem integrity hash has **never been functional in any stock multiplayer session**.
+**Correct flag semantics** (`DAT_0097fa8a` = **IsHost**: 1 = host or single-player, 0 = client):
 
-This confirms that `PatchSubsystemHashCheck` at `0x005b22b5` (the binary patch in `src/proxy/ddraw_main/binary_patches_and_python_bridge.inc.c` that prevents false-positive kicks when the dedicated server has no ship subsystems) is safe — stock gameplay already never triggers this code path.
+| Role | `DAT_0097fa8a` | Sender emits hash? | Receiver validates? |
+|---|---|---|---|
+| **Client** | 0 | **YES** — on every flag-0x01 (absolute-position) update for its own ship | No |
+| **Host** | 1 | No (writes `has_hash = 0`) | **YES** — on every client update |
+| Single-player | 1 | n/a (no network) | n/a |
+
+The sender's emit gate (`!IsHost`) and the receiver's validate gate (`IsHost`) are **exact
+complements** — which is only coherent under host/client semantics. Under the old `IsMultiplayer`
+reading the code refutes itself: a *single-player* client would emit a hash into a stream nobody reads,
+and a multiplayer *host* would validate a hash nobody sends.
+
+**So in a stock multiplayer session, every client emits the hash and the host validates it — at least
+once per second, per ship.** (Flag 0x01 is force-set whenever the last absolute-position send is more
+than 1.0 s old.) On mismatch the host posts `ET_BOOT_PLAYER` (0x008000F6) carrying the offender's
+NetPlayerID. The feature is the game's **anti-cheat**, and it works.
+
+### Why `DAT_0097fa8a` is IsHost — three independent proofs
+
+1. **The StateUpdate broadcaster** (`0x0069ee50`) branches on it: when set, it walks the 16-entry peer
+   table and serializes every object *per peer*; when clear, it sends only the local player's own ship
+   to the host. That is the host/client split, unambiguously.
+2. **The PlayWindow constructor** (`0x00405c10`): when there is no network object at all — i.e. single
+   player — it sets this flag to **1**. So "`!DAT_0097fa8a` = single-player" is backwards on its face.
+3. **The join handshake** (`01_core_engine.c:1485`): opcode 0x2A (NewPlayerInGame) is sent only when
+   this flag is **clear**. Only a client announces itself to a host.
+
+(`MultiplayerGame_Start` at `0x00438c70` is **absent from the decompiled corpus**; the semantics above
+were established without it.)
+
+### What this means for `PatchSubsystemHashCheck` (0x005b22b5)
+
+The patch is **load-bearing, not a no-op**. `0x005b22b5` falls **inside the host-side validation path**
+— it is the call to the hash function, immediately followed by the 16-bit fold, the compare against the
+received value, and the conditional jump that skips the boot-event construction.
+
+The old doc called the patch "safe because stock gameplay never reaches this path." The truth is the
+opposite: **the path executes on every client position update, and the patch is what stops our
+dedicated server from kicking every player who joins.** The observed false kicks were never consistent
+with dead code — that should have been the tell.
+
+**Why our server false-kicks without it:** the host recomputes the hash from **its own copy** of the
+client's ship. `DeferredInitObject` builds ships whose cached subsystem pointers
+(`ship+0x2B0..+0x2DC`) and SubsystemProperty fields do not match what the client has. A ship with no
+subsystems hashes to zero, which can never match a real client's hash — so the first 1 Hz
+absolute-position update trips the boot.
+
+> [!IMPORTANT]
+> **Latent hole in the current patch.** The code cave tests `[ESI+0x284]` (the subsystem *linked list*)
+> for emptiness, but the hash function does **not** read that list — it reads the **cached pointer array
+> at `ship+0x2B0..+0x2DC`** (the hash root is `ship+0x27C`). The two happen to correlate today, because
+> a ship with an empty list also has NULL cached pointers, so the patch works. But a ship with a
+> **populated `+0x284` list and unpopulated cached slots** would still false-kick and the cave would not
+> catch it. The comment block at
+> [binary_patches_and_python_bridge.inc.c:936-948](../../src/proxy/ddraw_main/binary_patches_and_python_bridge.inc.c#L936-L948)
+> claims the hash "iterates this list" — it does not.
+
+### What is actually hashed (and what is not)
+
+Only **property / hardpoint (static) data** is folded — max condition, hardpoint positions, radius,
+targetable and invincible flags, child counts, weapon type-name strings. **Live condition/HP is never
+hashed.** That identifies the feature's intent precisely: it detects **modified hardpoint files**
+(buffed subsystems, extra weapons), not desynced health. It also explains why re-validating once per
+second is affordable.
+
+Note the accumulator truncates floats to integers before folding, so sub-unit differences are
+invisible to it.
 
 ---
 
@@ -627,7 +710,7 @@ This confirms that `PatchSubsystemHashCheck` at `0x005b22b5` (the binary patch i
 | 0x005b6c10 | `HashFoldFloat` | abs-ftol + XOR + ROL; renamed + plated this pass |
 | 0x005b5d00 | `ShipSubsystemContainer_Ctor` | Container sub-object ctor; vtable 0x008944c8 |
 | 0x005b17f0 | `Ship__WriteStateUpdate` | Sender; bVar19 SP gate |
-| 0x005b21c0 | `Ship__ReadStateUpdate` | Receiver; isMultiplayer gate |
+| 0x005b21c0 | `Ship__ReadStateUpdate` | Receiver; IsHost gate (host validates) |
 | 0x005b22b5 | `PatchSubsystemHashCheck` | Binary patch site (proxy) |
 | 0x00506170 | `MultiplayerWindow_BootPlayerHandler` | Kick path target; **CREATED this pass** |
 
@@ -637,7 +720,7 @@ This confirms that `PatchSubsystemHashCheck` at `0x005b22b5` (the binary patch i
 |---------|--------|---------------------|
 | 0x008944c8 | Container vtable | Used by `ShipSubsystemContainer_Ctor` |
 | 0x008000F6 | `ET_BOOT_PLAYER` | Event-type ID (the address IS the constant — Clar-3) |
-| 0x0097fa8a | `IsMultiplayer` (byte) | Engine cross-anchor (CLAUDE.md Key Globals) |
+| 0x0097fa8a | **`IsHost`** (byte; 1=host/SP, 0=client) | Corrected 2026-07-14. Verified 3 ways independently of CLAUDE.md: the StateUpdate broadcaster (0x0069ee50) host/client split; the PlayWindow ctor (0x00405c10) setting it to 1 when there is no network; and opcode 0x2A being sent only when it is clear. |
 | 0x0097f838 | `TGEventManager` singleton | Engine cross-anchor; also cited by `pythonevent-wire-format.md` |
 | 0x009878cc | `MultiplayerWindow` singleton | Used by receiver to walk to mpGame |
 
@@ -674,7 +757,7 @@ All analysis performed against `reference/decompiled/05_game_mission.c`:
 ## Related Documents
 
 - [`wire-format-spec.md`](wire-format-spec.md) — Hub: summary opcode tables and the canonical **Named Slot Layout** at ship+0x2B0..+0x2DC. Authority for the C1 slot-identity corrections (v5-validated 2026-05-28).
-- [`stateupdate.md`](stateupdate.md) — Opcode 0x1C: dirty flags + 8 field formats. Hash bit lives in the flag 0x01 (POSITION_ABSOLUTE) block; sender's `bVar19 = !isMultiplayer` gate identity confirmed in mid #8.
+- [`stateupdate.md`](stateupdate.md) — Opcode 0x1C: dirty flags + 8 field formats. Hash bit lives in the flag 0x01 (POSITION_ABSOLUTE) block; the sender's `bVar19` gate is **`!IsHost`** (client-only emit), corrected 2026-07-14.
 - [`stateupdate-subsystem-wire-format.md`](stateupdate-subsystem-wire-format.md) — Subsystem linked-list order + WriteState formats; sibling for ship+0x2C0..+0x2DC.
 - [`per-ship-subsystem-wire-format.md`](per-ship-subsystem-wire-format.md) — Per-ship subsystem catalogs (16 stock ships) — uses the same corrected slot identities.
 - [`objnotfound-requestobj-enterset-wire-format.md`](objnotfound-requestobj-enterset-wire-format.md) — Sibling leaf documenting the **command-message-bypasses-TGFactory** pattern; the receiver's `PostEvent` chain here follows the same pattern.

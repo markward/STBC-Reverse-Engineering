@@ -191,7 +191,7 @@ evidence:
     completeness: high
     confidence: high
     note: "C5 correction — pre-v5 doc labeled this `MultiplayerGame__GetPlayerSlotFromObjID`. Body: `*(int *)(param_1 + 0x10) = param_2 * 0x40000 + 0x3fffffff;` — constructs an obj ID from a slot."
-  - claim: "0x1F client-side sender event handler MultiplayerGame__RequestObjEventHandler at 0x006a07d0 sends to the `\"NoMe\"` group (DAT_008e5528)"
+  - claim: "0x1F **host-side sender** event handler MultiplayerGame__RequestObjEventHandler at 0x006a07d0 sends to the `\"NoMe\"` group (DAT_008e5528)"
     address: 0x006a07d0
     function: MultiplayerGame__RequestObjEventHandler
     completeness: high
@@ -628,7 +628,7 @@ The pre-v5 doc claimed `0x008d8ab8` was "the name of the default space combat se
 
 The literal 5 bytes are `"warp\0"`. The next string in the rdata block is `"ShipClass"`, not `"DeleteAllMissionTimers"` as the pre-v5 doc claimed appears immediately after.
 
-The constant is used by the client-side sender (`MultiplayerGame__RequestObjEventHandler` @ `0x006a07d0`) as a gate: when a ship's set membership changes while in warp, the sender compares `currentSetName` against `"warp"` with `strcmp`. The semantic is:
+The constant is used by the **host-side sender** (`MultiplayerGame__RequestObjEventHandler` @ `0x006a07d0`) as a gate: when a ship's set membership changes while in warp, the sender compares `currentSetName` against `"warp"` with `strcmp`. The semantic is:
 
 - The ship's `currentSet` named `"warp"` is the **warp tunnel** itself (the synthetic in-transit container).
 - 0x1F is emitted when the ship is in warp but its `currentSet` name is **NOT** `"warp"` — i.e., during the warp transition into a named destination sub-set (e.g., `"Multi1"`, `"Multi2"`).
@@ -649,12 +649,12 @@ The notation `vtable[+0x58]` is the byte-offset form used elsewhere in this doc 
 
 [v5-validated 2026-05-28]
 
-`MultiplayerGame__RequestObjEventHandler` @ `0x006a07d0` is the **client-side sender** for both 0x1D and 0x1F:
+`MultiplayerGame__RequestObjEventHandler` @ `0x006a07d0` is the ****host-side sender**** for both 0x1D and 0x1F:
 
 ```c
 // Triggered by an internal event when a local physics object changes set
 void RequestObjEventHandler(int event_param) {
-    if (!IsMultiplayer) return;
+    if (!IsHost) return;                 // DAT_0097FA8A - HOST ONLY; clients never emit 0x1D/0x1F
 
     Ship *obj = CastToShipClass(*(event_param + 0x0C));    // get ship from event
     if (obj == NULL || obj+0xec == 0) return;              // must be a networked ship
@@ -792,7 +792,7 @@ The function constructs an obj ID **from** a player slot (multiplies by `0x40000
 | 0x006a0490 | `MultiplayerGame__ObjNotFoundHandler` (opcode 0x1D)                       |
 | 0x006a02a0 | `MultiplayerGame__RequestObjHandler` (opcode 0x1E)                        |
 | 0x006a05e0 | `MultiplayerGame__EnterSetHandler` (opcode 0x1F)                          |
-| 0x006a07d0 | `MultiplayerGame__RequestObjEventHandler` (client-side sender for 0x1D / 0x1F) — **renamed 2026-05-28**: SWIG plate is `MultiplayerGame__EnterSetHandler` per FUN_0069efe0 binding (string at 0x0095a0a8); dual-opcode behavior unchanged |
+| 0x006a07d0 | `MultiplayerGame__RequestObjEventHandler` (**host-side sender** for 0x1D / 0x1F) — **renamed 2026-05-28**: SWIG plate is `MultiplayerGame__EnterSetHandler` per FUN_0069efe0 binding (string at 0x0095a0a8); dual-opcode behavior unchanged |
 | 0x006a0a20 | `MultiplayerGame__EnterSetEventHandler` (stub, single RET) — **renamed 2026-05-28**: actually `MultiplayerGame__DisconnectHandler` stub (event 0x60003 ET_NETWORK_DISCONNECT, binding string at 0x0095a1f0); empty in MP because cleanup runs via transport layer — see `docs/networking/disconnect-flow.md` |
 | 0x006a19a0 | `GetPlayerSlotFromObjID` **(C4 — corrected; was 0x005a2030)**             |
 | 0x006a7770 | `MakeObjIDFromPlayerSlot` (INVERSE; **not called by the triad**, C5)      |

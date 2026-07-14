@@ -39,3 +39,5 @@ books/*
 logs/*
 
 .claude/worktrees/*
+# VS Code workspace settings (local, per-machine)
+.vscode/

@@ -5,7 +5,7 @@
 ## Current Bootstrap Sequence (4 Phases + Game Loop)
 
 ### Phase 0: Flag Setting
-- Direct memory writes: IsClient=0 (0x0097FA88), IsHost=1 (0x0097FA89), IsMultiplayer=1 (0x0097FA8A)
+- Direct memory writes: **HasLocalPlayer**=0 (`0x0097FA88` — we own no local player ship; this is what makes us a *dedicated* rather than a *listen* server), **GameLive**=1 (`0x0097FA89`), **IsHost**=1 (`0x0097FA8A`). *The values are unchanged from the original write; only the names were transposed (cascade fix 2026-07-14).*
 - SWIG SetFlags via Python (may fail, non-fatal)
 - Config loading
 
@@ -142,17 +142,67 @@ for client ships, the server's own player-0 ship still has NULL subsystems.
 | 0x0097FA78 | TGWinsockNetwork* (UtopiaModule+0x78) |
 | 0x0097FA7C | GameSpy ptr (+0xDC=qr_t) |
 | 0x0097FA80 | NetFile/ChecksumMgr (UtopiaModule+0x80) |
-| 0x0097FA88 | IsClient (BYTE) - 0=host, 1=client |
-| 0x0097FA89 | IsHost (BYTE) - 1=host, 0=client |
-| 0x0097FA8A | IsMultiplayer (BYTE) |
+| 0x0097FA88 | **HasLocalPlayer** (BYTE) — "this process owns a player ship". **1 on a client AND on a listen host; 0 ONLY on a dedicated server.** *(Shipped SWIG name: `IsClient` — a misnomer; it is NOT "am I a client".)* |
+| 0x0097FA89 | **GameLive** (BYTE) — 1 = a live MP game is running; 0 = SP or pre-game. *(Shipped SWIG name: `IsMultiplayer`.)* |
+| 0x0097FA8A | **IsHost** (BYTE) — 1 = host **OR single-player**; 0 = client. **The authority flag.** |
 | 0x008E5F59 | Settings byte 1 (collision damage toggle) |
 | 0x0097FAA2 | Settings byte 2 (friendly fire toggle) |
 | 0x0097E238 | TopWindow/MultiplayerGame ptr |
 | 0x009A09D0 | Clock object ptr (+0x90=gameTime, +0x54=frameTime) |
 | 0x0097F838 | EventManager |
 
+## Stock BC has first-class dedicated-server awareness — and it keys off `HasLocalPlayer == 0`
+
+*(Added 2026-07-14 during the flag-label cascade sweep. This reframes two of our patches: they are not
+hacks around the engine, they are us supplying the code path the engine deliberately skips.)*
+
+**1. The engine renders us as "Dedicated Server" in the player list — by name.**
+`FUN_0069CA60` (`09_multiplayer_game.c:5341`) builds each player-list display name. For the local
+host's own entry, when **`IsHost && !HasLocalPlayer`**, it loads `data/TGL/Multiplayer.tgl` and looks
+up the entry **`"Dedicated Server"`** instead of a captain name:
+
+```c
+if ((peer == localPeer) && (DAT_0097fa8a != '\0') && (DAT_0097fa88 == '\0')
+    && TGLManager_LoadFile("data/TGL/Multiplayer.tgl", 1)
+    && TGLFile_FindEntry("Dedicated Server")) { ... }
+```
+
+`IsHost && !HasLocalPlayer` **is** the definition of a dedicated server, and the shipped binary says so
+in its own string table. This is the cleanest available confirmation that our Phase-0 write of
+`HasLocalPlayer = 0` is correct and is a supported configuration, not an off-road hack.
+
+**2. `MultiplayerGame_Ctor` deliberately SKIPS the host's self-registration on a dedicated server —
+which is *why* we must drive `NewPlayerInGame` ourselves.**
+At `09_multiplayer_game.c:6294` the ctor gates a block on **`IsHost && HasLocalPlayer`** — i.e. a
+**listen server only**:
+
+```c
+if ((DAT_0097fa8a != '\0') && (DAT_0097fa88 != '\0')) {
+    // post ET_NEW_PLAYER_IN_GAME (0x008000F1) for the host's OWN player
+    // and fill peer slot fields +0x78 / +0x7C
+}
+```
+
+A listen host has a local player ship, so it registers *itself* as a player immediately rather than
+waiting for a `0x2A NewPlayerInGame` message off the wire. **A dedicated server has
+`HasLocalPlayer == 0`, so this block correctly does not run** — there is no local player to register.
+
+That is precisely the gap our `GameLoopTimerProc` fills when it calls `FUN_006A1E70` on player-count
+increase (Key Fix #6). It is not compensating for a bug; it is supplying the handshake that stock
+never needed to run on a listen host. **Do not "fix" this by forcing `HasLocalPlayer = 1`** — that
+would make the engine believe the server owns a ship, re-enable the own-ship skip in the ObjCreate
+relay, and change the flag-0x20 throttle threshold.
+
 ## Normal Game Initialization (FUN_00445d90)
 Called as __thiscall on UtopiaModule (0x0097FA00):
+
+> ⚠️ **Cascade note (2026-07-14):** this function's branch at `UtopiaModule+0x8A` is **`IsHost`**, not
+> "IsMultiplayer". Under the correct label the branch finally makes engineering sense: **a host has no
+> remote server address to dial (`param_1 = 0`) and binds the well-known port `0x5655` (22101)**. Under
+> the old label it read as "every multiplayer peer zeroes its server address", which is nonsense for a
+> client — and nobody noticed for months. A gate whose stated purpose is incoherent is a *symptom of a
+> mislabel*, not a quirk of the original developers.
+
 1. Creates TGWinsockNetwork (0x34C bytes) -> stored at +0x78 (0x0097FA78)
 2. FUN_006b9bb0 sets port on WSN (+0x338 = port)
 3. TGNetwork_HostOrJoin (0x006b3ec0) creates socket, sets state

@@ -83,9 +83,9 @@ After DllMain finishes, the game initializes normally. It calls `DirectDrawCreat
 
 ### Phase 0: Flag Setting
 Direct memory writes to set the game into host/multiplayer mode:
-- `IsClient` (0x0097FA88) = 0
-- `IsHost` (0x0097FA89) = 1
-- `IsMultiplayer` (0x0097FA8A) = 1
+- `HasLocalPlayer` (0x0097FA88, shipped name `IsClient`) = 0 — no local player ship
+- `GameLive` (0x0097FA89, shipped name `IsMultiplayer`) = 1 — a live MP game is running
+- `IsHost` (0x0097FA8A) = 1 — we are the host
 
 ### Phase 1: Network Initialization
 Calls the game's own `FUN_00445d90` (UtopiaModule initialization) which creates the `TGWinsockNetwork` object, binds the UDP socket, and sets up the packet send/receive infrastructure.

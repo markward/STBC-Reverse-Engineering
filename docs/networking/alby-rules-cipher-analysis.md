@@ -144,7 +144,8 @@ We can capture packet traces from both our dedicated server and a stock hosted g
 - Stock server cycles StateUpdate `startIdx` through `0, 2, 6, 8, 10` at ~100ms intervals (subsystem round-robin)
 - Our server sends `startIdx=0` with `flags=0x00` every time (no subsystems to cycle)
 - Stock server sends `flags=0x20` (SUB) on S->C; client sends `flags=0x80` (WPN) on C->S — mutually exclusive by direction
-- The `0x80` flag in the decompiled code at FUN_005b17f0 checks `IsMultiplayer` (`0x0097FA8A`), but the client sends `0x80` in multiplayer mode, suggesting the client-side `IsMultiplayer` value differs from the host during serialization
+- The `0x80` (WPN) flag in `FUN_005b17f0` is set precisely when **`IsHost` (`0x0097FA8A`) is CLEAR** — i.e. when the serializer is running on a **client**. `0x20` (SUB) is the host branch. **This is the mechanism that *makes* the two flags mutually exclusive by direction: they are the two arms of one host/client authority branch.**
+  > *(Corrected 2026-07-14.) This bullet previously reported an "anomaly" — that the client's `IsMultiplayer` value "differs from the host during serialization". **There was no anomaly.** The flag was mislabeled: it is the host bit, so of course it differs between host and client. A phantom bug was documented for months because a name was wrong.*
 
 **4. Discover undocumented opcodes.**
 Decrypted traces revealed opcodes not previously documented anywhere:

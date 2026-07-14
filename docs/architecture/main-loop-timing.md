@@ -275,7 +275,29 @@ Every per-tick subsystem in the binary, ordered by frequency.
 
 ### Subsystem Update master gate
 
-All subsystem Update bodies are gated on `DAT_0097fa89 != 0 AND (DAT_0097fa89 != 0x01 OR DAT_0097fa8a != 0)` — server runs subsystem updates; clients run them too but the state is read-only on the client.
+All authoritative subsystem Update bodies are gated on the binary's canonical authority idiom:
+
+```c
+if ((DAT_0097fa89 == '\0') || (DAT_0097fa8a != '\0')) {   // (!GameLive) || IsHost
+    // ... run the update ...
+}
+```
+
+This reads **"I am authoritative"**: it is satisfied in single-player, in pre-game, on a listen host,
+and on a dedicated server — but **never on a client in a live MP game**. A client **early-returns and
+never executes the body at all**.
+
+Verified at `FUN_005638d0` (battery recharge, `05_game_mission.c:18616`), `FUN_005652a0`
+(`RepairSubsystem::Update`), `FUN_005ae090` (SetInvincible), and `FUN_005afad0`
+(`HostCollisionEffectHandler`, `:59519`).
+
+> [!CAUTION]
+> **Corrected 2026-07-14 (flag-label cascade).** This section previously stated the gate as
+> `DAT_0097fa89 != 0 AND (DAT_0097fa89 != 0x01 OR DAT_0097fa8a != 0)` and concluded *"clients run them
+> too but the state is read-only on the client."* **Both halves were wrong.** The transcribed expression
+> reduces to `GameLive && IsHost`, which is a *different* predicate from the real one — it is **false**
+> in single-player, where the real gate is **true**. And clients do not "run them read-only": they do not
+> run them. There is no client-side subsystem simulation to be read-only about.
 
 ---
 

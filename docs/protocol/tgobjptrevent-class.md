@@ -84,7 +84,7 @@ evidence:
     completeness: null
     confidence: high
     note: "Second emit at 0x0057f6b3. Torpedo::Fire (FUN_0057c9e0) at 0x0057caa2 emits 0x0080007C only (single-fire, no PHASER/TRACTOR pair)."
-  - claim: "ET_STOP_FIRING_AT_TARGET_NOTIFY (0x008000DC) is gated on `DAT_0097fa89 != 0` (host-only)"
+  - claim: "ET_STOP_FIRING_AT_TARGET_NOTIFY (0x008000DC) is gated on `DAT_0097fa89 != 0` (live-MP-only (GameLive gate — BOTH host and client produce it))"
     address: 0x00574010
     function: PhaserSystem__StopFiringAtTarget
     completeness: null
@@ -442,7 +442,7 @@ internal timer delivery were identified — **all 11 verified at producer sites 
 | 0x00800083 | ET_PHASER_STOPPED_FIRING | vtable DATA write @ 0x005712FE (PhaserSystem region) | 0x005712FE | Target ID | Yes (opcode 0x06/0x0D) |
 | 0x00800085 | ET_TRACTOR_TARGET_DOCKED | tractor dock (0x00580910) | 0x00580ce6 | Docked ship ID | No (local) |
 | 0x00800088 | ET_SENSORS_SHIP_IDENTIFIED | sensors (0x00568ad0, 0x005678b0) | 0x00568afd / 0x005678ec | Identified ship ID | No (local) |
-| 0x008000DC | ET_STOP_FIRING_AT_TARGET_NOTIFY | `PhaserSystem_StopFiringAtTarget` (0x00574010), `TractorBeamSystem_StopFiringAtTarget` (0x005825a0) | 0x0057405e / 0x005825ee | Target ship ID or 0 | Yes (opcode 0x09, **host-only**) |
+| 0x008000DC | ET_STOP_FIRING_AT_TARGET_NOTIFY | `PhaserSystem_StopFiringAtTarget` (0x00574010), `TractorBeamSystem_StopFiringAtTarget` (0x005825a0) | 0x0057405e / 0x005825ee | Target ship ID or 0 | Yes (opcode 0x09, **live-MP-only (GameLive gate — BOTH host and client produce it)**) |
 
 ### Timer Delivery (non-game event)
 
@@ -480,23 +480,42 @@ this->currentTarget = newTarget;      // Now swap to new target
 This lets handlers clean up references to the previous target before the new one takes
 effect.
 
-### ET_STOP_FIRING_AT_TARGET_NOTIFY — Host-Only Gate [v5-validated 2026-05-28]
+### ET_STOP_FIRING_AT_TARGET_NOTIFY — Live-Game Gate [cascade-corrected 2026-07-14]
 
-Both producers of ET_STOP_FIRING_AT_TARGET_NOTIFY gate on `DAT_0097fa89 != 0` (the IsHost
-byte) before creating the event:
+> [!CAUTION]
+> **This section previously concluded "This event is only generated on the host." That is FALSE.**
+> It called `DAT_0097FA89` "the IsHost byte" — it is **GameLive**. (`IsHost` is `0x0097FA8A`.) The
+> event is generated on **every peer in a live multiplayer game, host and client alike**, and is
+> suppressed only in single-player.
+>
+> Note this doc contained **no `IsMultiplayer` string at all**, so a text search for the wrong label
+> would never have found it. **The mislabel was in the prose gloss.** This is why the sweep's find-list
+> must be built from the three *addresses*.
 
-- `PhaserSystem_StopFiringAtTarget` (FUN_00574010), event creation at 0x0057405e.
-- `TractorBeamSystem_StopFiringAtTarget` (FUN_005825a0), event creation at 0x005825ee.
+Both producers of ET_STOP_FIRING_AT_TARGET_NOTIFY gate on `DAT_0097fa89 != 0` — the **GameLive**
+byte (1 = a live multiplayer game is running; 0 = single-player or pre-game):
+
+- `PhaserSystem_StopFiringAtTarget` (FUN_00574010), event creation at 0x0057405e — guard at 0x0057401e.
+- `TractorBeamSystem_StopFiringAtTarget` (FUN_005825a0), event creation at 0x005825ee — guard at 0x005825ae.
 
 The exact guard at both sites is:
 
 ```c
-if (DAT_0097fa89 != '\0' && this+0xa4 != 0 && this+0xa8 != 0) {
+if (DAT_0097fa89 /* GameLive */ != '\0' && this+0xa4 != 0 && this+0xa8 != 0) {
     ... create TGObjPtrEvent(0x008000DC) ...
 }
 ```
 
-This event is only generated on the host.
+**This event is generated on every peer in a live MP game — host and client alike — and never in
+single-player.**
+
+That is precisely what makes opcode `0x09` **bidirectional**, and it is the consistency check that
+proves the correction: opcode `0x09` routes to `FUN_0069FDA0`, whose **host-relay block is gated on
+`IsHost`** (`09_multiplayer_game.c:7210`). A relay block exists *only because clients send on this
+opcode*. Under the old "host-only" reading, `0x09` would have had no client producer and that relay
+would be dead code. It is not. A client's copy is unicast to the host by
+`MultiplayerGame::SendEventMessage` (`0x006A17C0`); the host then relays it to the remaining peers via
+the `"Forward"` group.
 
 ### RepairSubsystem_RaisePriority — Manual-Ctor Pattern [v5-validated 2026-05-28]
 
@@ -520,7 +539,7 @@ wire format is identical — it just skips the subclass-ctor wrapper.
 - ET_PHASER_STOPPED_FIRING (0x83) — opcode 0x06/0x0D
 - ET_TRACTOR_BEAM_STARTED_FIRING (0x7D) — opcode 0x06/0x0D
 - ET_REPAIR_INCREASE_PRIORITY (0x76) — opcode 0x11
-- ET_STOP_FIRING_AT_TARGET_NOTIFY (0xDC) — opcode 0x09 (host-only)
+- ET_STOP_FIRING_AT_TARGET_NOTIFY (0xDC) — opcode 0x09 (live-MP-only (GameLive gate — BOTH host and client produce it))
 
 **Local-only** (never serialized to wire):
 
@@ -601,7 +620,7 @@ Formula: `value = 0x00800001 + (line_number - 12835)`.
 | 12965 | ET_PHASER_STOPPED_FIRING | 0x00800083 | Yes (opcode 0x06/0x0D) |
 | 12967 | ET_TRACTOR_TARGET_DOCKED | 0x00800085 | No |
 | 12970 | ET_SENSORS_SHIP_IDENTIFIED | 0x00800088 | No |
-| — | ET_STOP_FIRING_AT_TARGET_NOTIFY | 0x008000DC | Yes (opcode 0x09, host-only) |
+| — | ET_STOP_FIRING_AT_TARGET_NOTIFY | 0x008000DC | Yes (opcode 0x09, live-MP-only (GameLive gate — BOTH host and client produce it)) |
 
 Note: **ET_TORPEDO_FIRED is a separate constant** at 0x00800066 (line 12936). The
 constant 0x0080007C = ET_WEAPON_FIRED covers both phaser and torpedo fire events at the

@@ -1,180 +1,117 @@
-# Collision Rate Limiter - Ship__CheckCollisionRateLimit
+# Collision Rate Limiter (FUN_005A22A0)
 
-## Overview (2026-02-24)
+> **REWRITTEN 2026-07-13** after audit against the refreshed merged-symbol dump.
+> The 2026-02-24 version of this file (and `docs/gameplay/collision-rate-limiting.md`) contained
+> several material errors, listed at the bottom. Trust THIS file.
 
-**Function**: `Ship__CheckCollisionRateLimit` at `0x005a22a0`
-**Vtable slot**: 79 (+0x13C) in the DamageableObject/Ship hierarchy
-**Signature**: `bool __thiscall Ship__CheckCollisionRateLimit(void *this, int param_1)`
+Source of truth: `reference/decompiled/05_game_mission.c` (**NOT** `06_physics_collision.c` —
+all collision/ship/physics code actually lives in 05).
 
-This is the mechanism that explains the stock game's ~0.04 collisions/sec vs our ~43/sec.
+## Class ownership (previously WRONG)
+- The rate limiter is a method of a **base class**, vtable `PTR_FUN_00894128`, instance size 0x108,
+  ctors 0x0059FD60 / 0x0059FF50 (base ctor FUN_00435030), dtors 0x0059FF20 / 0x005A0200.
+- **Ship's vtable is 0x00894340** (ctor FUN_005ABDC0, base ctor FUN_00591410). Ship *inherits*
+  the rate limiter. `0x00894128` is NOT the Ship vtable.
+- Ship field offsets below are still correct — inherited layout.
 
-## Where It's Called
+## Fields (base class, inherited by Ship)
+| Off | int-idx | Meaning |
+|-----|---------|---------|
+| +0x68 | 0x1a | embedded hash table #1 vtable (`PTR_LAB_0089427C`) |
+| +0x6C | 0x1b | entry count |
+| +0x70 | 0x1c | bucket count = **0x25 (37)** |
+| +0x74 | 0x1d | bucket array = NiAlloc(0x94) = 37*4 |
+| +0xEC | 0x3b | **collisionEnabled — 4-byte int, NOT a byte** |
+| +0xF4..+0x100 | 0x3d..0x40 | a SECOND embedded hash table (`PTR_LAB_00894268`), also 37 buckets |
 
-The rate limiter is a vtable method called from **Ship__CheckCollision** (vtable slot 84, +0x150) at `0x005af890` (not recognized by Ghidra as a named function). The pipeline is:
+Hash vtable slots: +4=Hash(key), +8=KeysEqual, +0xC=SetNodeKV, +0x10=FreeValue.
+Node = 12B via NiAlloc(0xC): `[0]=key [4]=value* [8]=next`.
+Value = 0x50B via NiAlloc(0x50) + ctor FUN_006A8C50 (which builds a *third* hash table at value+0x40).
+**lastTime lives at value+0x00, not value+0x04.**
 
-```
-ProximityManager__Update (0x005a83a0)
-  -> ProximityManager__SortAndDetectOverlaps (0x005a8500)  [3x, axes]
-  -> ProximityManager__ProcessOverlapPairs (0x005a8740)
-     -> ProximityManager__DispatchCollisionByType (0x005a8810)
-        -> PhysicsObjectClass__CheckCollision (0x005a88e0)
-           calls (*param_1 + 0x148)()  = CollisionTest_A (slot 82)
-           calls (*param_1 + 0x150)()  = Ship__CheckCollision (slot 84, at 0x005af890)
-              -> Ship__CheckCollisionRateLimit (slot 79, +0x13C)  <- HERE
-              If rate limiter returns TRUE:
-              -> DamageableObject__CheckCollision (slot 84 base, 0x00594840)
-                 -> Ship__CollisionDamageWrapper (slot 85, 0x005b0060)
-                    -> Ship__SubsystemDamageDistributor
-                    -> DamageableObject__ApplyCollisionDamage
-```
+## +0xEC write site (closes the old OQ1)
+- Ctor helper `FUN_005A0040` zeroes it (DWORD 0).
+- **`FUN_005A2030` = base `InitObject` (vtable slot 70)**: sets
+  `this->+0xEC = (int)(char) set->vtable[+0x50]()`, then calls `set->vtable[+0xD8]()`.
+  The param is the **Set** the object is being added to.
+- Called as the FIRST act of `Ship_InitObject` (0x005B0E80) and torpedo InitObject (0x00579D90).
+- Both then pass `this->+0xEC` as an ARGUMENT into Python
+  `Multiplayer.SpeciesToShip.InitObject` / `SpeciesToTorp.InitObject` via TG_CallPythonFunction.
+- => +0xEC is a **per-Set boolean captured at InitObject time**. DeferredInitObject must invoke the
+  real InitObject vtable slot (or write +0xEC directly) or it stays 0.
 
-## The Rate Limiting Mechanism
+## POLARITY INVERSION — do not repeat the old story
+`+0xEC == 0` → rate limiter returns **false** → collision **REJECTED**. Zero SUPPRESSES collisions;
+it cannot *cause* a storm. The 28,504-event headless storm is NOT explained by +0xEC=0. The likely
+real cause is that the server accepts client `CollisionEffect (0x15)` relays without ever running
+this gate (see CLAUDE.md "collision damage authority inverted").
 
-### Data Structures (ship fields)
+## Real base-cooldown tree (`bVar14` = mpScaling, NOT "targeting")
+`cd = 0.1f; mpScaling = false;` then only if `DAT_0097E238 != 0` (PlayWindow exists):
+- `n = FUN_006A2650()` = **active player count** (16 slots at MPGame+0x78, stride 0x18).
+- `w8 = FUN_0050E1B0(8)` = `TopWindow(DAT_009878CC)::FindMainWindowByID(8)`; flag byte at `w8+0xB4`.
+  `w8+0xB4` is copied from `DAT_0097FAA2` in the MultiplayerGame ctor **only when IsHost**.
+- Keyed on **DAT_0097FA8A=IsHost**, **DAT_0097FA88=HasLocalPlayer**, DAT_0097FAA2, `w8+0xB4`:
 
-```c
-ship + 0x68  = pointer to collision pair hash object (has vtable with hash/compare/insert)
-ship + 0x6C  = count of tracked pairs
-ship + 0x74  = bucket table pointer (NiAlloc'd array of per-pair entry lists)
-ship + 0xEC  = enabled flag (if 0, rate limiter immediately returns false)
-```
+| IsHost | other | n | cd | mpScaling |
+|--------|-------|---|-----|-----------|
+| 0 (client) | w8+0xB4==0, faa2!=0 | n>4 / else | .125 / .1 | no |
+| 0 (client) | w8+0xB4!=0 | <3 / ==3 / >=4 | .1 / .167 / .25 | no |
+| 1 | faa2==0, rec+0x14!=0 | <5 / >=5 | .1 / .125 | no |
+| 1 | faa2!=0, HasLocalPlayer==0 (**dedicated**) | <2 / ==2 / >2 | .1 / .167 / **.5** | yes (n>=2) |
+| 1 | faa2!=0, HasLocalPlayer!=0 (listen/SP) | <=2 / ==3 / >3 | .1 / .167 / **.5** | yes (n>2) |
 
-Each per-pair entry (NiAlloc'd, 0x50 bytes, initialized via FUN_006a8c50):
-- `entry[0]` = object ID key (from param_1+8)
-- `entry[1]` = last collision time (float, seconds from g_Clock+0x90)
-- `entry[2]` = next in chain (linked list in bucket)
+## Real distance gate (raw distance, sqrt'd — not squared)
+`other = FUN_005AB5A0(0, rec+0xC)` (global objid hash `DAT_0099A67C`).
+1. `other == NULL` → `cd = 1.0f`
+2. `if (other->GetTarget() == this || other == this) → skip ALL scaling` ← **this is the real
+   targeting check** (FUN_005AE170 reads +0x21C targetID + 0x20 set, resolves via FUN_00434E00)
+3. `if (other->+0x20 != this->+0x20) return false;` ← different Set → reject (undocumented)
+4. `dist = |GetWorldTranslation(other) - GetWorldTranslation(this)|` (vtable+0x94)
+5. **loose ladder** iff `w8+0xB4==0 && (!IsHost || !faa2)`:
+   `<170` base / `170–228` ×2 / `228–343` ×5 / `>=343` → cd = 1.0
+   **tight ladder** otherwise: `<114` base / `114–170` ×2 / `>=170` → cd = 1.0
+6. `if (mpScaling) { cd *= 1.333; if (cd > 1.0) cd = 1.0; }` ← **ONE multiply + clamp to 1.0**
 
-### Algorithm
+`1.0f` is a **CEILING/CLAMP, not an FLT_MAX "blocked" sentinel.** Return `cd <= elapsed`;
+timestamp updated only when returning true.
 
-1. **Enable gate**: If `ship+0xEC == 0`, return false immediately.
+Clock: `*(float*)(DAT_009A09D0 + 0x90)` = gameTime (confirmed).
 
-2. **Per-pair lookup**: Hash `param_1+8` (source object ID) into the ship's pair table.
-   - If pair not found: create new entry (lastTime=0), insert it.
-   - `pfStack_30` = pointer to `lastCollisionTime` for this pair.
+## Call chain — direction settled
+`FUN_005A83A0` (ProximityManager::Update) → `FUN_005A8740` (ProcessOverlapPairs) →
+**`FUN_005A8810` (dispatcher; IsA switch) → 0x8125→FUN_005A61C0, 0x8009→FUN_00579010,
+0x8007→`FUN_005A88E0`**.
+So **FUN_005A8810 CALLS FUN_005A88E0.** `collision-detection-system.md` is right;
+`collision-rate-limiting.md`'s "005A88E0 is the outer entry that calls 005A8810" is backwards.
 
-3. **Base cooldown selection** (seconds between allowed collision events per pair):
+`FUN_005A88E0` reads `DAT_0097FA89` (GameLive) to pick `DAT_008E5F59` (MP collision-damage setting,
+set by the MainMenu collision button + opcode 0x16 handler, shipped in the settings packet) vs
+`DAT_008E5F58` (SP). When that byte is 0 it exempts the local player's ship
+(FUN_005AB670 cast + FUN_005AE140 IsLocalPlayerShip). This is the body previously attributed to
+0x005AF890.
 
-```
-currentTime = g_Clock + 0x90  (game time in seconds)
-nPlayers = MultiplayerGame__CountActivePlayers(g_TopWindow)
+`FUN_005AE140` = IsLocalPlayerShip: if GameLive → `this->+0x2E4 != 0`; else compare against
+FUN_004069B0(). Independent confirmation that **0x0097FA89 = GameLive**.
 
-if IsMultiplayer == 0:  // Single player
-  if camera_mode:   // piVar10[0x2d] != 0
-    nPlayers < 3:   0.10s
-    nPlayers == 3:  0.167s
-    nPlayers >= 4:  0.25s
-  else:
-    SettingsByte2 != 0 and nPlayers > 4:  0.125s (jumps to MP path)
-    else:  0.10s
+## Not verifiable from the decompiled dump
+- **FUN_005A22A0 has ZERO callers in the dump.** 0x005A26D0 is still NOT promoted (function list
+  jumps 0x005A22A0 → 0x005A36F0). The "vtable slot +0x13C" claim needs raw vtable bytes.
+- 0x005AF890 still NOT promoted (list jumps 0x005AF830 → 0x005AFAD0). Vtable 0x00894488 contents
+  are absent from the dump.
+- The timestamp store is Ghidra FPU-corrupted (`__ftol()` then divide by `extraout_ST0`). The old
+  `*lastTime = truncate(elapsed)` claim is unsupported — needs raw disassembly.
+- Constant VALUES are all inlined and confirmed (114/170/228/343, 5.0, 1.333, 1.0,
+  .1/.125/.167/.25/.5), but Ghidra does not print the `DAT_` addresses, so the address↔value
+  mapping is unverified from the decompile alone.
+- FUN_005AF7D0 / FUN_005AF830 are NOT collision functions: they are wrappers around FUN_00594440 /
+  FUN_005945B0 that temporarily toggle a bool on `this+0x18` (vtable +0x50 set / +0x54 get).
 
-else:  // Multiplayer
-  if SettingsByte2 == 0:  // standard MP
-    collision_enabled (param_1+0x14 != 0) and nPlayers >= 5:  0.125s
-    else:  0.10s
-  else:  // collision flag set
-    if IsClient == 0 (host):
-      nPlayers < 2:  0.10s
-      nPlayers == 2:  0.167s, bVar14=true (target-aware)
-      nPlayers >= 3:  0.50s, bVar14=true
-    else (client):
-      nPlayers <= 2:  0.10s
-      nPlayers == 3:  0.167s, bVar14=true
-      nPlayers >= 4:  0.50s, bVar14=true
-```
+## NEW risk: headless NULL deref
+`FUN_0050E1B0(8)` result is dereferenced at `+0xB4` with **no NULL check**. On a dedicated server
+with no MainWindow #8, that reads `NULL+0xB4` → access violation. Worth guarding.
 
-4. **Time gate**: `elapsed = currentTime - lastCollisionTime[pair]`
-   - If `elapsed < cooldown` -> **return false** (rate limited)
-
-5. **Distance scaling** (if other ship exists via `Ship__GetObjectByID`):
-   - Skip if: other ship is targeting `this`, or is `this`, or same team mismatch
-   - Compute 3D distance between ship world positions
-
-   **Non-camera mode** (standard gameplay):
-   ```
-   dist < 114:    cooldown unchanged  (close range -- allow)
-   114 <= dist < 228:  cooldown *= 2   (medium range -- slow down)
-   228 <= dist < 343:  cooldown *= 5   (far range -- rare)
-   dist >= 343:   cooldown = FLT_MAX  (INFINITE -- blocked completely)
-   ```
-
-   **Camera mode OR MP-SettingsByte2**:
-   ```
-   dist < 114:   cooldown unchanged
-   114 <= dist < 170:  cooldown *= 2
-   dist >= 170:  cooldown = FLT_MAX  (blocked)
-   ```
-
-   Distance thresholds (all in game units):
-   - `_DAT_008942a4` = 114.0 (near)
-   - `_DAT_008942ac` = 228.0 (medium, non-camera)
-   - `_DAT_008942a8` = 343.0 (far, non-camera)
-   - `_DAT_00892004` = 170.0 (far, camera/MP mode) = sensor range max
-
-6. **Target-aware bonus** (when `bVar14=true`, 2+ MP players):
-   - `cooldown *= 1.333` (i.e., 33% longer = 25% fewer events)
-   - But only if result `< 1.0` (prevents blocking if not truly engaged)
-
-7. **Final decision**:
-   - If `elapsed >= finalCooldown`: update `lastCollisionTime = round(elapsed)`, return **true** (allowed)
-   - Else: return **false** (suppressed)
-
-## Key Constants
-
-| Address | Value | Role |
-|---------|-------|------|
-| 0x3dcccccd (immediate) | 0.10s | Base min cooldown |
-| 0x3e2b020c (immediate) | 0.167s | 2-player MP cooldown |
-| 0x3e800000 (immediate) | 0.25s | 4-player SP cooldown |
-| 0x3e000000 (immediate) | 0.125s | 5+ player MP cooldown |
-| 0x3f000000 (immediate) | 0.50s | 3+ player MP host cooldown |
-| `_DAT_008942a0` = 0x3faaaa8f | 1.333 | Target-aware multiplier |
-| `_DAT_008942a4` = 0x42e40000 | 114.0 | Near distance threshold |
-| `_DAT_008942a8` = 0x43ab8000 | 343.0 | Far distance threshold (non-camera) |
-| `_DAT_008942ac` = 0x43640000 | 228.0 | Medium distance threshold (non-camera) |
-| `_DAT_00892004` = 0x43aa0000 | 170.0 | Sensor range / far threshold (camera mode) |
-| `_DAT_0088bd58` = 0x40a00000 | 5.0 | Very-far multiplier |
-| `_DAT_00888860` = 0x3f800000 | 1.0 | FLT constant = 1.0f (used as "MAX" marker) |
-
-Note: `_DAT_00888860 = 1.0f` is used as `cooldown = FLT_MAX` sentinel (since actual code uses
-`pfVar13 = (float *)_DAT_00888860` which is treated as `1.0f` cooldown when directly assigned,
-but the subsequent check `pfVar13 * _DAT_008942a0 <= _DAT_00888860` catches this to set
-`pfStack_34 = 1.0f` which then blocks the collision since elapsed is never >= 1.0 in that context.
-Actually re-reading: _DAT_00888860 = 1.0 is used as the INFINITY sentinel -- once cooldown >= 1.0,
-the final check `cooldown <= elapsed` never fires for typical frame times).
-
-## Why Our Server Has ~43/sec
-
-Our headless server is in **IsMultiplayer=1, SettingsByte2=0** mode with collision enabled.
-With 2 players (host + 1 client), the base cooldown is **0.10 seconds** per pair.
-
-At 60Hz, the ProximityManager fires every frame. If two ships are continuously overlapping,
-the rate limiter allows **at most 10 events/second per pair**. With multiple pairs colliding
-simultaneously, this can multiply significantly.
-
-BUT: Our bug was likely that `ship+0xEC` (the enable flag) was being set to 0, making the
-rate limiter always return false and bypass (the outer collision check continued anyway due
-to the CALLER's logic). OR: the rate limiter was not being called because Ship__CheckCollision
-at 0x005af890 was not in the Ghidra database and our DeferredInitObject created ships with
-incorrect vtable setup.
-
-## Stock ~0.04/sec Explanation
-
-In stock game with the actual collision rate limiter working:
-- 3+ player MP host: 0.5s base cooldown
-- Ships typically at range 114+ during combat: cooldown doubles to 1.0s+
-- Distance >= 343 units: completely blocked (FLT_MAX)
-- Result: ~1 event per pair per second at best, much less during normal gameplay
-
-84 events in 33 minutes = 1 event per 23.6 seconds averaged across all pairs. This matches
-ships that only occasionally come close enough (< 114 units) to actually trigger the minimum
-cooldown, and spend most of the session at larger distances where collisions are blocked.
-
-## Integration Points for OpenBC
-
-The collision rate limiter is a per-ship, per-pair timer system. OpenBC needs:
-1. A hash map from objectID -> lastCollisionTime (per ship instance)
-2. The cooldown selection table (mode + playerCount)
-3. The distance scaling lookup (4 zones)
-4. Clock source: game time in seconds (floating point)
-
-The enable gate at `ship+0xEC` must be set; unclear when/where this is initialized vs cleared.
+## Errors in the 2026-02-24 version of this file
+Ship vtable address; +0xEC as a byte; lastTime at entry[1]; single 0x50 entry; FLT_MAX blocking;
+"target-aware" naming of bVar14; 114/228/343 non-camera ladder (really 170/228/343);
+"camera mode" naming; doubled 1.333 penalty; the 005A88E0/005A8810 call direction.

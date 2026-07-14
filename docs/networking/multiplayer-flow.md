@@ -138,7 +138,13 @@ evidence:
 ## Phase 1: Client Clicks "Start" on Join Multiplayer
 
 ### MultiplayerWindow::StartGameHandler (FUN_00504890)
-1. If already in multiplayer (DAT_0097fa8a): passes event to **PlayWindow** vtable+0x68 (DAT_0097e238)
+1. If a **PlayWindow already exists** (`DAT_0097e238`): passes the event to PlayWindow vtable+0x68.
+   The **client** path (`IsHost` / `DAT_0097fa8a` **CLEAR**) then reads the server address and port from
+   the selected server-list entry (`FUN_006a9d40` / `FUN_006a9d60`).
+   > *Cascade fix 2026-07-14: this step previously read "If already in multiplayer (DAT_0097fa8a)". It
+   > fused two distinct gates — `DAT_0097e238` ("a PlayWindow exists") and `DAT_0097fa8a` (**IsHost**) —
+   > and mislabeled the result. `DAT_0097fa8a == 0` is **"I am not the host"**, i.e. the client join path.
+   > This doc carried no `IsMultiplayer` string, so a label-based grep would never have surfaced it.*
 2. Otherwise: calls FUN_00505480 (UI setup), shows "Connecting..." status
 3. Reads config: "Multiplayer Options" -> Game_Name, Player_Name, Password
 4. Calls **FUN_00445d90** (UtopiaModule::InitMultiplayer) with (server_addr, password, port)

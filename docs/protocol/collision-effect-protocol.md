@@ -87,7 +87,7 @@ evidence:
     function: GetShipFromPlayerID
     completeness: high
     confidence: high
-  - claim: "IsLocalPlayerShip: on host (DAT_0097FA89 != 0) returns ship+0x2E4 != 0; off-host returns local-player ship match"
+  - claim: "IsLocalPlayerShip (0x005AE140) branches on DAT_0097FA89 = GameLive, NOT on host/client. In a live MP game it returns (ship->NetPlayerID != 0) — i.e. TRUE for ANY network-owned ship on ANY machine, not just the local one. Outside a live game it returns (GetPlayerShip() == this). The name is a misnomer in the only branch a dedicated server ever executes; it is really IsNetworkOwnedShip."
     address: 0x005AE140
     function: IsLocalPlayerShip
     completeness: high

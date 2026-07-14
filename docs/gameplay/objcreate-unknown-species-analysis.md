@@ -54,9 +54,10 @@ evidence:
   - claim: "TGWinsockNetwork at DAT_0097FA78 (matches CLAUDE.md global table)"
     address: 0x0097FA78
     confidence: high
-  - claim: "IsMultiplayer gate AL=[0x0097fa8a] -> JZ 0x0069f7df (relay loop only in MP)"
+  - claim: "IsHost gate AL=[0x0097fa8a] -> JZ 0x0069f7df. The relay loop is HOST-ONLY; a client jumps over it entirely."
     address: 0x0097FA8A
     confidence: high
+    note: "[cascade-correction 2026-07-14] Previously read as an 'IsMultiplayer' gate with the relay loop 'only in MP'. 0x0097FA8A is IsHost (1 = host or single-player, 0 = client). The relay loop lives inside the IsHost arm; clients never execute it and never walk the peer table."
   - claim: "Relay loop iterates 16 slots (iVar8 = 0x10) with stride 0x18 (piVar9 += 6 dwords)"
     address: 0x0069F620
     confidence: high
@@ -75,21 +76,23 @@ evidence:
   - claim: "SendToPeer relay path: TGWinsockNetwork_SendTGMessage"
     address: 0x006B4C10
     confidence: high
-  - claim: "IsClient gate AL=[0x0097fa88] -> JZ 0x0069f7a4 selects HOST vs CLIENT tracker path"
+  - claim: "HasLocalPlayer gate AL=[0x0097fa88] -> JZ 0x0069f7a4. Read only INSIDE the host arm; it selects DEDICATED-SERVER vs LISTEN-HOST tracker path. Neither branch is a client."
     address: 0x0097FA88
     confidence: high
-  - claim: "HOST tracker path (IsClient=0, JZ taken @ 0x0069F7A4): bWithTeam check + 0x8009 (torpedo) skip + NiAlloc(0x58); NO own-ship objectID skip"
+    note: "[cascade-correction 2026-07-14] Previously read as an 'IsClient' gate selecting HOST vs CLIENT. 0x0097FA88 is HasLocalPlayer (0 = dedicated server). Corroborated at 0x0069CA60, where the branch (FA8A && !FA88) loads the TGL string \"Dedicated Server\"."
+  - claim: "DEDICATED-SERVER tracker path (IsHost=1 && HasLocalPlayer=0, JZ taken @ 0x0069F7A4): bWithTeam check + 0x8009 (torpedo) skip + NiAlloc(0x58); NO own-ship objectID skip — a dedicated server has no own ship to skip"
     address: 0x0069F7A4
     confidence: high
-  - claim: "CLIENT tracker path (fall-through @ 0x0069F75F): bWithTeam + own-ship skip + 0x8009 skip + NiAlloc(0x58)"
+  - claim: "LISTEN-HOST tracker path (IsHost=1 && HasLocalPlayer=1, fall-through @ 0x0069F75F): bWithTeam + own-ship skip + 0x8009 skip + NiAlloc(0x58)"
     address: 0x0069F75F
     confidence: high
-  - claim: "Client own-ship skip: CMP EAX,[ECX + 0x80] (ship->objectID vs this->field_0x80)"
+  - claim: "Listen-host own-ship skip: CMP EAX,[ECX + 0x80] (ship->objectID vs this->field_0x80). Present ONLY on the HasLocalPlayer path — structural confirmation of that flag's meaning."
     address: 0x0069F76E
     confidence: high
-  - claim: "Single-player tracker path (IsMultiplayer=0, JZ taken @ 0x0069F7DF): 0x8009 + NiAlloc(0x58); no bWithTeam gate"
+  - claim: "MP CLIENT tracker path (IsHost=0, JZ taken @ 0x0069F7DF): 0x8009 + NiAlloc(0x58); no bWithTeam gate, no own-ship skip. This handler has NO single-player path — in SP, DAT_0097FA78 (TGWinsockNetwork) is NULL and the function exits before reaching any of this."
     address: 0x0069F7DF
     confidence: high
+    note: "[cascade-correction 2026-07-14] Previously labeled the 'single-player tracker path' on the strength of the IsMultiplayer mislabel. It is the MP client path."
   - claim: "NiAlloc(0x58) allocates the network tracker (PUSH 0x58 @ 0x0069F78C / 0x0069F7B6 / 0x0069F7ED)"
     address: 0x00718CB0
     confidence: high
@@ -190,8 +193,43 @@ companions:
 
 # ObjCreate Handler: Unknown Species Behavior Analysis
 
+> [!CAUTION]
+> ## Flag-label cascade correction, 2026-07-14 — this doc's role model was INVERTED
+>
+> **The species-resolution analysis (the doc's actual subject) survives intact. The host/client role model
+> wrapped around it did not.** Every claim below about *who runs which branch* was backwards, because this
+> doc read `DAT_0097FA8A` under its old, wrong name `IsMultiplayer`. It is **`IsHost`** (1 = host **or**
+> single-player; 0 = client).
+>
+> Two conclusions are **reversed**, not merely relabeled:
+>
+> 1. **"The relay loop has no explicit IsHost gate; clients run it but are naturally filtered from sending."**
+>    **False.** The gate is right there: `JZ 0x0069F705` sends a **client** clean over the entire loop. The
+>    relay loop lives *inside* the host arm. A client never iterates the peer table at all. The sender-skip
+>    and self-skip *inside* the loop exist to stop the **host** echoing a message back to its originator —
+>    they are not a mechanism for neutering the loop on clients. The old § "Relay Loop Gating (Not Explicit
+>    IsHost Check)" existed solely to explain away a gate that was never absent; it has been deleted.
+> 2. **The three execution paths were a cyclic mislabel.** They are not host / client / single-player. They
+>    are **client / dedicated-server / listen-host** — and **there is no single-player path in this handler
+>    whatsoever**, because SP leaves `DAT_0097FA78` (TGWinsockNetwork) NULL and Step 6 returns long before.
+>
+> | This doc used to call it | It is actually | The tell that proves it |
+> |---|---|---|
+> | "SINGLE PLAYER PATH" (`FA8A==0`) | **MP client** | no `isTeam` gate, no own-ship skip |
+> | "HOST PATH" (`FA88==0`) | **Dedicated server** | `isTeam` gate but **no own-ship skip** — it has no own ship |
+> | "CLIENT PATH" (fall-through) | **Listen host** | the **own-ship skip** — only meaningful if you *have* a local ship |
+>
+> The own-ship skip appearing **only** on the `HasLocalPlayer != 0` path is an independent structural proof
+> of that flag's meaning. And at `0x0069CA60`, the branch `FA8A && !FA88` is the one that loads the TGL
+> string **`"Dedicated Server"`** — the binary names the configuration in its own string table.
+>
+> **Note the failure mode.** The NOTE below still reads "one of the cleanest pre-v5 gameplay docs... zero
+> functional corrections." That verdict was reached by an auditor who checked the byte comparisons (which
+> were right) and trusted the flag names (which were not). Confidence in a conclusion is not evidence for it.
+> See [flag-label-cascade-sweep.md](../guides/flag-label-cascade-sweep.md).
+
 > [!NOTE]
-> **v5 verified pass — one of the cleanest pre-v5 gameplay docs.** Every load-bearing claim about the handler chain (entry -> deserialize -> InitObject -> SpeciesToShip.InitObject) is byte-confirmed. Zero wire-format or functional corrections. 2 minor clarifications + 2 OQs.
+> **v5 verified pass — one of the cleanest pre-v5 gameplay docs.** Every load-bearing claim about the handler chain (entry -> deserialize -> InitObject -> SpeciesToShip.InitObject) is byte-confirmed. Zero wire-format or functional corrections. 2 minor clarifications + 2 OQs. **⚠️ This verdict predates the flag-label cascade correction above and did not survive it — the handler-chain claims held, the role model did not.**
 >
 > - **Clar-1** (Section "Step 8 / Tracker reads ship state"): tracker init at `FUN_0047DAB0` reads more than position — it pulls orientation via `vtable[0xAC]`, angular velocity via `vtable[0xB0]`, and computes a velocity magnitude via `FUN_005A05A0`. Pre-v5 doc was correct but understated.
 > - **Clar-2** (Section "Ship_Deserialize Pipeline"): the `TGFactoryCreate` returns-0-and-crashes vector is **real** (decomp confirms `return 0` on missing class) but **theoretical for opcodes 0x02/0x03** — the only class IDs ever sent on the wire for this opcode family are `0x8008` (Ship) and `0x8009` (Torpedo), both factory-registered. Crash requires malicious modding or wire-level packet injection.
@@ -312,11 +350,12 @@ WSN = g_TGWinsockNetwork;  // 0x0097FA78
 if (WSN == NULL) goto exit;
 ```
 
-### Step 7: RELAY LOOP (Multiplayer Only) [v5-validated 2026-05-28]
+### Step 7: RELAY LOOP (HOST ONLY) [cascade-corrected 2026-07-14]
 
 ```c
-if (g_IsMultiplayer) {                       // [0x0097FA8A] -> JZ 0x0069F7DF
-    // Iterate all 16 peer slots (iVar8 = 0x10, stride 0x18 = 6 dwords)
+if (g_IsHost) {                              // [0x0097FA8A] -> JZ 0x0069F7DF taken by a CLIENT
+    // HOST ONLY. A client jumps clean over this entire block and never
+    // touches the peer table. Iterate all 16 peer slots (iVar8 = 0x10, stride 0x18 = 6 dwords)
     for (int i = 0; i < 16; i++) {
         slot = &this->peers[i];              // base at this+0x7C, isConnected at +0x78
 

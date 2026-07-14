@@ -7,6 +7,7 @@ NetImmerse 3.1 / Gamebryo internals, class catalogs, and function maps.
 | Document | Contents |
 |----------|----------|
 | [v5-validation-status.md](v5-validation-status.md) | V5 re-validation campaign tracker (status: partial, 2026-05-28) |
+| [renderer-function-map.md](renderer-function-map.md) | **Renderer census (2026-07-14)**: ~1,900 functions in 3 tiers, per-frame pipeline, 55-slot NiRender vtable, draw path, ~55 classes, struct layouts, HUD/font path, particle tick. **§11 documents the merged-symbols contamination; §12 the `.rdata` vtable blind spot — read both before trusting any `Ni*` name.** |
 | [rtti-class-catalog.md](rtti-class-catalog.md) | 670 classes: 129 NI, 124 TG, ~420 game (RTTI extraction) |
 | [nirtti-factory-catalog.md](nirtti-factory-catalog.md) | 117 NiRTTI factory registrations with addresses |
 | [gamebryo-cross-reference.md](gamebryo-cross-reference.md) | 129 NI classes cross-referenced: Gb 1.2, MWSE, nif.xml |

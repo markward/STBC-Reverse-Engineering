@@ -12,11 +12,11 @@ binary:
   base: 0x00400000
 status: partial
 evidence:
-  - claim: "Power system uses 3-class architecture: PowerSubsystem (reactor, vtable 0x00892C98) does NOT inherit PoweredSubsystem; PoweredSubsystem base (vtable 0x00892D98); PoweredMaster EPS distributor (vtable 0x0088A1F0) at ship+0x2B0"
-    address: 0x00560470
-    function: PowerSubsystem_Ctor
+  - claim: "Power system uses TWO sibling classes under ShipSubsystem: PoweredMaster (reactor + batteries + EPS distributor, vtable 0x0088A1F0, ship+0x2B0, size 0xDC) and PoweredSubsystem (consumer base, vtable 0x00892D98, size 0xA8). NEITHER inherits the other. FUN_00560470 / vtable 0x00892C98 / ship+0x2C4 is HullSubsystem (size 0x88), NOT a reactor."
+    address: 0x00563530
+    function: PoweredMaster_Ctor
     confidence: high
-    note: "Reactor ctor FUN_00560470 calls FUN_0056B970 (ShipSubsystem base ctor) — NOT FUN_00562240 (PoweredSubsystem base ctor) — confirming non-inheritance. Renamed this pass."
+    note: "D3/D4 (2026-07-13) — SUPERSEDES the 2026-05-28 '3-class architecture' claim. All three ctors (FUN_00560470 Hull, FUN_00562240 PoweredSubsystem, FUN_00563530 PoweredMaster) call FUN_0056B970 (ShipSubsystem base). The 0x005634xx accessors (GetPowerOutput, GetMainBatteryLimit, ...) are PoweredMaster methods reading PoweredMaster->property, so the reactor state lives on PoweredMaster."
   - claim: "Ship__SetupProperties at 0x005B3FB0 installs 12 subsystem slots at ship+0x2B0..+0x2DC with type-ID gate + ctor + vtable per-slot; full slot table v5-validated 2026-05-28"
     address: 0x005B3FB0
     function: Ship__SetupProperties
@@ -41,11 +41,16 @@ evidence:
     address: 0x005636D0
     confidence: high
     note: "Disasm: CALL 0x005634C0 (GetMainBatteryLimit) -> FSTP [ESI+0xAC]; CALL 0x005634D0 (GetBackupBatteryLimit) -> FSTP [ESI+0xB4]. Function exists at this address but is NOT auto-defined in Ghidra DB; reached via vtable slot 22 pointer at 0x0088A248."
-  - claim: "PoweredMaster ctor at 0x00563530 (slot ship+0x2B0, type ID 0x8022) writes vtable 0x0088A1F0 and derives from PoweredSubsystem base"
+  - claim: "PoweredMaster ctor at 0x00563530 (slot ship+0x2B0, property class 0x813E, instance size 0xDC) writes vtable 0x0088A1F0 and derives DIRECTLY from ShipSubsystem — NOT from PoweredSubsystem"
     address: 0x00563530
     function: PoweredMaster_Ctor
     confidence: high
-    note: "Renamed this pass."
+    note: "D3 (2026-07-13) — CORRECTS the 2026-05-28 claim of PoweredSubsystem inheritance. The ctor calls FUN_0056B970 (ShipSubsystem base), not FUN_00562240 (PoweredSubsystem base), and writes none of the PoweredSubsystem consumer defaults. PoweredMaster is a SIBLING of PoweredSubsystem. Also: ctor seeds +0xC0 (lastUpdateTime) = gameTime - 1.0, so the first Update tick fires immediately."
+  - claim: "Slot +0x2C4 is HullSubsystem (alloc 0x88 = bare ShipSubsystem size, property class 0x8138) and CANNOT be the reactor; the reactor/EPS is PoweredMaster at +0x2B0 (alloc 0xDC, property class 0x813E). Alloc sizes in Ship_SetupProperties are the decisive evidence."
+    address: 0x005B3FB0
+    function: Ship_SetupProperties
+    confidence: high
+    note: "D4 (2026-07-13). Settles the rev-1/rev-2 flip-flop permanently; leaf #19 was right originally."
   - claim: "12-slot ship subsystem layout binary-truth: +0x2B0 PoweredMaster (0x0088A1F0), +0x2B4 TorpedoSystem (0x00893598), +0x2B8 PhaserSystem (0x00893240), +0x2BC PulseWeaponSystem (0x008933B0), +0x2C0 ShieldGenerator (0x00892F34), +0x2C4 PowerSubsystem reactor (0x00892C98), +0x2C8 SensorSubsystem (0x00892EAC), +0x2CC ImpulseEngineSubsystem (0x00892D10), +0x2D0 WarpEngineSubsystem (0x00893040), +0x2D4 TractorBeamSystem (0x00893794), +0x2D8 RepairSubsystem (0x00892E24), +0x2DC CloakingSubsystem (0x00892C04)"
     address: 0x005B3FB0
     function: Ship__SetupProperties
@@ -86,11 +91,11 @@ evidence:
     function: TractorBeamSystem_Ctor
     confidence: high
     note: "Renamed this pass."
-  - claim: "FUN_005638D0 PoweredMaster::AddPowerToBatteries gate is (!IsHost OR IsMultiplayer); recharge runs everywhere EXCEPT the SP-host config — NOT 'HOST-ONLY in multiplayer' as prior doc claimed"
+  - claim: "FUN_005638D0 PoweredMaster::AddPowerToBatteries gate is (!GameLive OR IsHost) — recharge runs in single-player and on the HOST only; MP CLIENTS NEVER RECHARGE. Battery charge is host-authoritative."
     address: 0x005638D0
     function: PoweredMaster_AddPowerToBatteries
     confidence: high
-    note: "C2. Decompile shows: if ((DAT_0097FA89 == 0) || (DAT_0097FA8A != 0)) { recharge }. Renamed + plate this pass."
+    note: "D2 (2026-07-13) — RETRACTS the 2026-05-28 C2 claim, which read the same bytes with inverted flag names and wrongly concluded MP clients recharge. Decompile: if ((DAT_0097fa89 == 0) || (DAT_0097fa8a != 0)) { recharge }, where 0x0097FA89=GameLive and 0x0097FA8A=IsHost."
   - claim: "DrawFromMainBattery (0x00563A70), DrawFromBackupBattery (0x00563BB0), DrawFromBackupOnly (0x00563CB0) all implement host-authority gating (bVar3 mutate-allow, bVar5 early-return-allow); clients CALCULATE projected draws but do NOT mutate authoritative battery state"
     address: 0x00563A70
     function: PoweredMaster_DrawFromMainBattery
@@ -108,7 +113,7 @@ evidence:
     note: "C5. FUN_00563D50: on first insert, param_1[0x32]=local_4 (+0xC8 = first node = tail) and param_1[0x33]=local_4 (+0xCC = head); subsequent inserts back-link old head and update +0xCC. Renamed this pass."
   - claim: "PowerProperty field offsets +0x48 MainBatteryLimit, +0x4C BackupBatteryLimit, +0x50 MainConduitCapacity, +0x54 BackupConduitCapacity, +0x58 PowerOutput — all confirmed via helper functions at 0x005634C0/D0/E0/F0/520"
     address: 0x005634C0
-    function: PowerSubsystem_GetMainBatteryLimit
+    function: PoweredMaster_GetMainBatteryLimit
     confidence: high
   - claim: "PoweredSubsystem::SetPowerPercentageWanted at 0x00562430 writes +0x90 (powerPercentageWanted) and rescales +0x8C (powerWanted = powerWanted * pct / oldPct) when oldPct != 0.0"
     address: 0x00562430
@@ -178,11 +183,23 @@ companions:
   - docs/gameplay/combat-mechanics-re.md
 ---
 
+> [!CAUTION]
+> **v5.1 re-audit 2026-07-13 — 4 corrections, 2 of them BEHAVIOUR-CHANGING. Re-verified directly against `reference/decompiled/05_game_mission.c` (all power functions live in that file, not `03_game_objects.c`).**
+>
+> - **D1 (CRITICAL — flag-name cascade):** This doc used the **pre-cascade, inverted** names for the two globals that gate the whole system. Binary truth: **`0x0097FA89` = GameLive**, **`0x0097FA8A` = IsHost**, `0x0097FA88` = HasLocalPlayer. This doc previously called the latter two `g_IsHost` and `g_IsMultiplayer` respectively. Every gate below has been re-derived. See [§ D1](#d1--flag-name-cascade-corrected-2026-07-13).
+> - **D2 (CRITICAL — C2 was inverted):** The old "C2" concluded that MP **clients run battery recharge** and that the gate "likely never excludes anything." **Wrong.** With correct flag names the gate is `(!GameLive) || IsHost` — in a live multiplayer game, **clients never recharge batteries.** Battery charge is host-authoritative. See [§ D2](#d2--addpowertobatteries-is-host-authoritative-corrected).
+> - **D3 (HIGH — inheritance):** `PoweredMaster` does **NOT** derive from `PoweredSubsystem`. Its ctor (0x00563530) calls `FUN_0056B970` (ShipSubsystem base ctor) and never writes the PoweredSubsystem consumer defaults. `PoweredMaster` is a **sibling** of `PoweredSubsystem`, both children of `ShipSubsystem`. See [§ Class Hierarchy](#class-hierarchy-v51-corrected-2026-07-13).
+> - **D4 (HIGH — the reactor is not at +0x2C4):** There is **no separate "PowerSubsystem reactor" class.** Slot **+0x2C4 is HullSubsystem** (allocated **0x88 bytes** = bare ShipSubsystem size — it is *structurally incapable* of holding the battery fields at +0xAC..+0xD8). The reactor **is** `PoweredMaster` at **+0x2B0** (allocated **0xDC** bytes). This finally settles the rev-1/rev-2 flip-flop; the old "PowerSubsystem (Reactor) Runtime Layout" section has been deleted.
+>
+> Also corrected this pass: the `DrawFromMainBattery` pseudocode (power-dispensed accounting sits *inside* the host-only guard, and the return value is not what the old pseudocode claimed), and the stale "CASCADE PENDING" line in Related Documentation.
+
+---
+
 > [!NOTE]
-> **v5 re-validation 2026-05-28 — 5 corrections including 1 HIGH-PRIORITY vtable-to-class table shift across 8 of 11 subsystem classes + cascade to protocol leaf #19 (subsystem-integrity-hash).** Power model substantively correct (3-class architecture, battery/conduit math, powerMode pools, network propagation, init chain, all 7 constants byte-confirmed). 26 Ghidra functions renamed.
+> **v5 re-validation 2026-05-28 — 5 corrections including 1 HIGH-PRIORITY vtable-to-class table shift across 8 of 11 subsystem classes + cascade to protocol leaf #19 (subsystem-integrity-hash).** Power model substantively correct (battery/conduit math, powerMode pools, network propagation, init chain, all 7 constants byte-confirmed). 26 Ghidra functions renamed. *(Superseded in part by the v5.1 block above — C2 is retracted, and the "3-class architecture" framing is refined by D3/D4.)*
 >
 > - **C1 (HIGH)**: Class Hierarchy table paired 8 of 11 subsystem vtables with WRONG class names — circular-shifted mapping. Binary truth now rendered from Ship__SetupProperties (FUN_005B3FB0) decompile + 12 individual ctor disassemblies. **Meta-cascade rev 2 (2026-05-28)**: the slot +0x2C4 row was further reverted — vtable 0x00892C98 IS HullSubsystem (class 0x8027 — "HullClass" vtable strings), NOT PowerSubsystem reactor; the actual reactor (PoweredMaster, class 0x813E) is at +0x2B0 with vtable 0x0088A1F0. The 8-of-11 shift framing still stands; only the +0x2C4 row identity was the load-bearing error in rev 1. See the rev 2 IMPORTANT block in the Cross-doc cascade section.
-> - **C2**: AddPowerToBatteries gate (FUN_005638D0) is INVERTED. Actual gate is `(!IsHost) || IsMultiplayer` — runs everywhere except SP-host config — NOT "HOST-ONLY in multiplayer".
+> - ~~**C2**: AddPowerToBatteries gate is `(!IsHost) || IsMultiplayer` — runs everywhere except SP-host.~~ **RETRACTED by D2 (2026-07-13)** — the flag names were inverted; the true gate is `(!GameLive) || IsHost`, i.e. MP clients never recharge.
 > - **C3**: Draw functions (FUN_00563A70 / BB0 / CB0) all implement client-side prediction — clients CALCULATE projected draws via bVar3/bVar5 host-auth gating but do NOT mutate authoritative battery state. Prior doc pseudocode entirely omitted this.
 > - **C4**: FUN_0055F7F0 is the cloak-decloak shield-restore handler, NOT a reactor enable guard. Called only from CloakingSubsystem::Update at state 5->0 transition.
 > - **C5**: Consumer list head/tail labels are REVERSED — +0xC8 is the TAIL (first inserted), +0xCC is the HEAD (LIFO insertion point).
@@ -197,21 +214,85 @@ For the clean-room behavioral specification (no addresses, suitable for reimplem
 
 ---
 
-## Overview
+## Overview [v5.1 corrected 2026-07-13]
 
-Bridge Commander's power system uses a three-class architecture [v5-validated 2026-05-28]:
+Bridge Commander's power system is built from **two** subsystem classes, which are **siblings**, both deriving directly from `ShipSubsystem`:
 
-1. **PowerSubsystem** — the physical warp core/reactor. A ShipSubsystem that stores HP, can be damaged, and whose condition scales power output. **Does NOT inherit from PoweredSubsystem.** Verified: ctor FUN_00560470 (PowerSubsystem_Ctor) calls FUN_0056B970 (ShipSubsystem base ctor), not FUN_00562240 (PoweredSubsystem base ctor).
-2. **PoweredSubsystem** — base class for all power-consuming subsystems (shields, engines, weapons, etc.). Each consumer draws power per-frame from the master distributor.
-3. **PoweredMaster** ("Powered" master) — a special PoweredSubsystem instance at ship+0x2B0 that acts as the EPS (Electro-Plasma System) distributor. Manages batteries, conduit limits, and the consumer list. Runs the main power simulation tick once per second.
+1. **PoweredMaster** (vtable 0x0088A1F0, ship+0x2B0, instance size **0xDC**) — this single object is **both the reactor and the EPS distributor**. It owns the `PowerProperty` template, the two batteries, the two conduit budgets, and the consumer linked list. It generates power (scaled by its own damage condition), stores it, and hands it out. It runs the main power simulation tick once per second.
+2. **PoweredSubsystem** (vtable 0x00892D98, instance size **0xA8**) — base class for every power-*consuming* subsystem (shields, engines, weapons, sensors, cloak, tractor, repair). Each consumer draws power every frame from the PoweredMaster.
 
-The power flow is: **Reactor generates → Main battery stores → Powered distributor allocates → Each PoweredSubsystem draws**.
+**There is no separate "reactor" class.** Earlier revisions of this doc described a third `PowerSubsystem` class at ship+0x2C4 holding the reactor. That was wrong twice over:
+
+- Slot **+0x2C4 is HullSubsystem** (vtable 0x00892C98, ctor FUN_00560470, allocated **0x88 bytes**). 0x88 is exactly the bare `ShipSubsystem` size, so this object *cannot physically hold* the battery/conduit fields at +0xAC..+0xD8. It is the hull hit-point pool, not a reactor.
+- Every battery/conduit/power-output accessor (FUN_005634A0..FUN_00563520) is invoked with `ECX = PoweredMaster`, reading `PoweredMaster->property` (+0x18) — i.e. the `PowerProperty`. The reactor state lives on the PoweredMaster.
+
+Anchors: `Ship_SetupProperties` (FUN_005B3FB0) allocates 0x88 + calls FUN_00560470 for property class **0x8138** → writes ship+0x2C4; and allocates 0xDC + calls FUN_00563530 for property class **0x813E** → writes ship+0x2B0. Both ctors call `FUN_0056B970` (ShipSubsystem base) — neither calls `FUN_00562240` (PoweredSubsystem base).
+
+The power flow is: **PoweredMaster generates (output × its own health) → batteries store → conduits cap the per-second throughput → each PoweredSubsystem draws its share**.
 
 ---
 
-## Class Hierarchy [v5-validated 2026-05-28]
+## Class Hierarchy [v5.1 corrected 2026-07-13]
 
-### C1 — Vtable-to-class map (CORRECTED 2026-05-28)
+### D3/D4 — Corrected inheritance tree (binary truth)
+
+Every ctor below was re-read from `reference/decompiled/05_game_mission.c`. The *first call* in each ctor names its immediate base class; the `*this = &PTR_...` write names its own vtable.
+
+```
+ShipSubsystem (vtable 0x00892FC4, size 0x88)          <- base for ALL ship subsystems
+  Ctor: FUN_0056B970    Update: FUN_0056BC60 (vslot 25)
+  │
+  ├── HullSubsystem (vtable 0x00892C98, size 0x88)     <- ship+0x2C4, property class 0x8138
+  │     Ctor: FUN_00560470  (calls FUN_0056B970 -> ShipSubsystem)
+  │     NOT a reactor. Bare ShipSubsystem size: no power fields exist on it.
+  │
+  ├── PoweredMaster (vtable 0x0088A1F0, size 0xDC)     <- ship+0x2B0, property class 0x813E
+  │     Ctor: FUN_00563530  (calls FUN_0056B970 -> ShipSubsystem, NOT PoweredSubsystem)
+  │     Update: FUN_00563780 (vslot 25) — MAIN POWER SIMULATION, 1 Hz
+  │     SetupFromProperty: FUN_005636D0 (vslot 22)
+  │     THIS IS THE REACTOR + BATTERIES + EPS DISTRIBUTOR.
+  │
+  └── PoweredSubsystem (vtable 0x00892D98, size 0xA8)  <- base for all power CONSUMERS
+        Ctor: FUN_00562240  (calls FUN_0056B970 -> ShipSubsystem)
+        Update: FUN_00562470 (vslot 25) — per-frame draw
+        │
+        ├── ShieldGenerator          (0x00892F34)  ship+0x2C0   ctor FUN_0056A000   prop 0x8137
+        ├── SensorSubsystem          (0x00892EAC)  ship+0x2C8   ctor FUN_00566D10   prop 0x8139
+        ├── ImpulseEngineSubsystem   (0x00892D10)  ship+0x2CC   ctor FUN_00561050   prop 0x813C
+        ├── WarpEngineSubsystem      (0x00893040)  ship+0x2D0   ctor FUN_0056DE70   prop 0x813B
+        ├── RepairSubsystem          (0x00892E24)  ship+0x2D8   ctor FUN_00565090   prop 0x813F   size 0xC0
+        ├── CloakingSubsystem        (0x00892C04)  ship+0x2DC   ctor FUN_0055E2B0   prop 0x813A   powerMode 2
+        ├── TractorBeamSystem        (0x00893794)  ship+0x2D4   ctor FUN_00582080   prop 0x812F/4 powerMode 1
+        ├── TorpedoSystem            (0x00893598)  ship+0x2B4   ctor FUN_0057B020   prop 0x8133
+        ├── PhaserSystem             (0x00893240)  ship+0x2B8   ctor FUN_00573C90   prop 0x812F/1
+        └── PulseWeaponSystem        (0x008933B0)  ship+0x2BC   ctor FUN_005773B0   prop 0x812F/3
+```
+
+> **Why "PoweredMaster is a PoweredSubsystem" was wrong (D3):** `FUN_00563530` calls `FUN_0056B970`, not `FUN_00562240`. It also never writes the PoweredSubsystem consumer defaults (`+0x90 = 1.0f`, `+0x94 = 1.0f`, `+0x98 = 1.0f`, `+0x9C = 1`, `+0xA0 = 0`). Confirmed by layout collision: on a *consumer*, `+0xA0` is `powerMode`; on the PoweredMaster, `+0xA0` is `availablePower`. The two classes overlay that offset with different meanings, which is only possible because neither inherits the other.
+
+### Slot table — source of truth (`Ship_SetupProperties`, FUN_005B3FB0)
+
+`Ship_SetupProperties` switches on the **property class ID** (0x812F..0x813F), allocates the instance, calls the ctor, and stores the pointer into the named ship slot. The three weapon types share property class 0x812F and are discriminated by `property+0x4C` (1 = phaser, 3 = pulse, 4 = tractor).
+
+| Property class | Alloc size | Ctor | Ship slot | Class |
+|---|---|---|---|---|
+| 0x812F (`+0x4C`=1) | 0xF4 | FUN_00573C90 | +0x2B8 | PhaserSystem |
+| 0x812F (`+0x4C`=3) | 0xF0 | FUN_005773B0 | +0x2BC | PulseWeaponSystem |
+| 0x812F (`+0x4C`=4) | 0x100 | FUN_00582080 | +0x2D4 | TractorBeamSystem |
+| 0x8133 | — | FUN_0057B020 | +0x2B4 | TorpedoSystem |
+| 0x8137 | — | FUN_0056A000 | +0x2C0 | ShieldGenerator |
+| **0x8138** | **0x88** | FUN_00560470 | **+0x2C4** | **HullSubsystem** (not a reactor) |
+| 0x8139 | 0xCC | FUN_00566D10 | +0x2C8 | SensorSubsystem |
+| 0x813A | — | FUN_0055E2B0 | +0x2DC | CloakingSubsystem |
+| 0x813B | — | FUN_0056DE70 | +0x2D0 | WarpEngineSubsystem |
+| 0x813C | — | FUN_00561050 | +0x2CC | ImpulseEngineSubsystem |
+| 0x813D | 0x88 | FUN_0056B970 | *(none)* | generic ShipSubsystem (unnamed slot) |
+| **0x813E** | **0xDC** | FUN_00563530 | **+0x2B0** | **PoweredMaster — the reactor/EPS** |
+| 0x813F | 0xC0 | FUN_00565090 | +0x2D8 | RepairSubsystem |
+
+The **0x88 vs 0xDC allocation sizes are the decisive evidence** for D4: the object at +0x2C4 is allocated 0x88 bytes and therefore has no storage at +0xAC (mainBatteryPower) or beyond.
+
+### C1 (2026-05-28) — Vtable-to-class map, retained for history
 
 The prior doc paired 8 of 11 subsystem vtables with the WRONG class names — a circular-shifted mapping. The slot offsets (which ship offset maps to which subsystem) were mostly correct (foundation #1 had already been corrected for the Pulse/Tractor swap). The **vtable-to-class-name** column within the hierarchy block was the load-bearing error.
 
@@ -242,129 +323,45 @@ Binary truth, extracted from Ship__SetupProperties (FUN_005B3FB0) disassembly + 
 
 Anchor: extracted from Ship__SetupProperties (FUN_005B3FB0) disasm at 0x005B402C..0x005B445C + 12 individual ctor decompiles. Each ctor's vtable write (`MOV [EDI], &PTR_FUN_00xxxxxx`) is the class-defining write.
 
-### Corrected hierarchy tree
+### Superseded blocks (2026-05-28 C1 tree, type-ID note, leaf-#19 cascade)
 
-```
-ShipSubsystem (vtable 0x00892FC4)              ← Base for ALL ship subsystems
-  Ctor: FUN_0056B970
-  Update: FUN_0056BC60 (slot 25)
-  │
-  └── PowerSubsystem (vtable 0x00892C98)        ← Reactor / "Warp Core"
-        Ctor: FUN_00560470 (PowerSubsystem_Ctor)
-        Named slot: ship+0x2C4
-        Instance type ID: 0x8027
-        DOES NOT inherit from PoweredSubsystem
-        DOES NOT override Update (uses base ShipSubsystem::Update)
+The 2026-05-28 pass carried a hierarchy tree that placed a `PowerSubsystem` reactor at ship+0x2C4, plus two long "meta-cascade" blocks arguing about whether +0x2C4 was Hull or Power. **All of that is resolved and has been removed.** The corrected tree and slot table above are the source of truth. Summary of the resolution:
 
-PoweredSubsystem (vtable 0x00892D98)           ← Base for all powered consumers
-  Ctor: FUN_00562240 (PoweredSubsystem_Ctor)
-  Update: FUN_00562470 (PoweredSubsystem_Update, slot 25)
-  │
-  ├── PoweredMaster (vtable 0x0088A1F0)         ← EPS distributor
-  │     Ctor: FUN_00563530 (PoweredMaster_Ctor)
-  │     Named slot: ship+0x2B0
-  │     Instance type ID: 0x8022
-  │     Update override: FUN_00563780 (PoweredMaster_Update — MAIN POWER SIMULATION)
-  │     SetupFromProperty: FUN_005636D0 (vtable slot 22)
-  │
-  ├── ShieldGenerator (vtable 0x00892F34)
-  │     Ctor: FUN_0056A000 (ShieldGenerator_Ctor), slot ship+0x2C0, type ID 0x8028
-  │
-  ├── SensorSubsystem (vtable 0x00892EAC)
-  │     Ctor: FUN_00566D10 (SensorSubsystem_Ctor), slot ship+0x2C8, type ID 0x8023
-  │
-  ├── ImpulseEngineSubsystem (vtable 0x00892D10)
-  │     Ctor: FUN_00561050 (ImpulseEngineSubsystem_Ctor), slot ship+0x2CC, type ID 0x8026
-  │
-  ├── WarpEngineSubsystem (vtable 0x00893040)
-  │     Ctor: FUN_0056DE70 (WarpEngineSubsystem_Ctor), slot ship+0x2D0, type ID 0x8025
-  │
-  ├── RepairSubsystem (vtable 0x00892E24)
-  │     Ctor: FUN_00565090 (RepairSubsystem_Ctor), slot ship+0x2D8, type ID 0x8029
-  │
-  ├── CloakingSubsystem (vtable 0x00892C04)
-  │     Ctor: FUN_0055E2B0 (CloakingSubsystem_Ctor), slot ship+0x2DC, type ID 0x8024
-  │     powerMode = 2 (backup-only)
-  │
-  ├── TractorBeamSystem (vtable 0x00893794)
-  │     Ctor: FUN_00582080 (TractorBeamSystem_Ctor), slot ship+0x2D4, type ID 0x8021
-  │     powerMode = 1 (backup-first)
-  │
-  ├── TorpedoSystem (vtable 0x00893598)
-  │     Ctor: FUN_0057B020, slot ship+0x2B4, type ID 0x801E
-  │
-  ├── PhaserSystem (vtable 0x00893240)
-  │     Ctor: FUN_00573C90, slot ship+0x2B8, type ID 0x801F
-  │
-  └── PulseWeaponSystem (vtable 0x008933B0)
-        Ctor: FUN_005773B0, slot ship+0x2BC, type ID 0x8020
-```
+- ship+0x2C4 = **HullSubsystem** (0x88 bytes, property class 0x8138). The leaf-#19 `subsystem-integrity-hash.md` attribution of HullSubsystem to this slot was **right all along**; the rev-1 "correction" that flipped it to a reactor was the error, and it has been withdrawn. **No cascade patch is owed to leaf #19.**
+- The reactor is `PoweredMaster` at ship+0x2B0 (0xDC bytes, property class 0x813E).
 
-**Key architectural insight** `[meta-cascade 2026-05-28 (rev 2) — slot identity refined]`: The reactor and the EPS distributor were originally described as separate objects at separate slots (ship+0x2C4 reactor + ship+0x2B0 distributor). The sensor/hull RE meta-cascade (rev 2) shows the reactor (PoweredMaster, class 0x813E, vtable 0x0088A1F0) is itself at **ship+0x2B0** — i.e., PoweredMaster is both the EPS distributor AND the reactor identity, and ship+0x2C4 is HullSubsystem instead. The 3-class architecture (ShipSubsystem base / PoweredSubsystem base / PoweredMaster reactor-distributor) and the battery/conduit math still stand; only the original "reactor lives at +0x2C4 separately from distributor at +0x2B0" framing was wrong. The 7,000 HP per ship is on the PoweredMaster at +0x2B0; HullSubsystem at +0x2C4 carries a separate HP budget that subordinate subsystems aggregate against. See `.claude/agent-memory/game-archaeology-specialist/sensor-hull-subsystem-validation-20260528.md`.
+### Two property namespaces (keep these apart)
 
-### Type ID namespaces (clarification)
+Two different `+0x48` fields exist and are easy to conflate:
 
-Prior doc lines 31, 41 cited "type ID: 0x8138" (PowerSubsystem) and "type ID: 0x813E" (PoweredMaster). These are the **PowerProperty / HullProperty class IDs** in the Context Type ID space (0x812F..0x813F) — the read-only hardpoint templates — NOT the subsystem instance class IDs. Subsystem instance IDs are in the 0x8021..0x8029 range (gated by the FUN_005604x0 type-gate functions in Ship__SetupProperties). The doc conflated the two namespaces.
+| Property class | Attached to | `+0x48` means |
+|---|---|---|
+| **PowerProperty** (class 0x813E) | PoweredMaster (ship+0x2B0) | **MainBatteryLimit** |
+| **SubsystemProperty** (per-consumer) | any PoweredSubsystem | **NormalPowerWanted** (power/sec at 100% slider) |
 
-| Namespace | Range | What it identifies | Where stored |
-|---|---|---|---|
-| Property class IDs | 0x812F..0x813F | Read-only hardpoint template (PowerProperty, HullProperty, etc.) | At PoweredMaster+0x18 (member field) |
-| Subsystem instance class IDs | 0x8021..0x8029 | Runtime subsystem class | What GetClassID returns (vtable slot 1) |
+`GetNormalPowerWanted` (FUN_005623D0) reads `+0x48` of the *consumer's* SubsystemProperty. `GetMainBatteryLimit` (FUN_005634C0) reads `+0x48` of the *PoweredMaster's* PowerProperty. Same offset, unrelated meanings.
 
-### Cross-doc cascade — protocol leaf #19 reconciliation required
-
-> [!IMPORTANT]
-> **CASCADE TO PROTOCOL LEAF #19** [2026-05-28, rev 1]: The slot 1 (+0x2C4) attribution in `docs/protocol/subsystem-integrity-hash.md` says HullSubsystem (0x8138). Binary truth: ship+0x2C4 is PowerSubsystem reactor (vtable 0x00892C98, instance class ID 0x8027). The 0x8138 is the **PowerProperty CLASS ID** (a different namespace from subsystem instance class IDs). The pre-correction name "Power Reactor" was right; leaf #19's HullSubsystem rename needs reverting.
->
-> Slots 4 (+0x2C8 SensorSubsystem) / 6 (+0x2D0 WarpEngineSubsystem) / 7 (+0x2D8 RepairSubsystem) / 8 (+0x2DC CloakingSubsystem) from leaf #19 STILL HOLD. This cross-doc cascade is being patched separately.
-
-> [!IMPORTANT]
-> **CASCADE TO PROTOCOL LEAF #19 (revision 2, 2026-05-28)** — META-CASCADE REVERSION. The rev 1 cascade above is itself superseded. Sensor/hull RE (see `.claude/agent-memory/game-archaeology-specialist/sensor-hull-subsystem-validation-20260528.md`) definitively proved that ship+0x2C4 IS HullSubsystem (vtable 0x00892C98, class 0x8027 — proved by literal vtable strings "HullClass" / "_p_HullClass" / "HullClassPtr"), NOT PowerSubsystem reactor.
->
-> Meta-cascade history:
->
-> 1. **Leaf #19 originally** — ship+0x2C4 = HullSubsystem **(CORRECT)**
-> 2. **Power-system C1 cascade (rev 1, above)** — "corrected" to PowerSubsystem reactor **(WRONG)**
-> 3. **Cascade-patch (leaf #19 + wire-format-spec, rev 1)** — reverted to match rev 1 power-system C1 **(PROPAGATED THE ERROR)**
-> 4. **Sensor/hull RE (this rev 2)** — definitively reverted to HullSubsystem **(FINAL BINARY TRUTH)**
->
-> Binary truth: PowerSubsystem reactor (PoweredMaster, class 0x813E) actually lives at **ship+0x2B0**, via PoweredMaster_Ctor at 0x00563530 with vtable PTR_FUN_0088A1F0. The 8-of-11 vtable-shift framing in this doc's C1 still stands; only the slot 1 (+0x2C4) row of the table above has been corrected (vtable address 0x00892C98 unchanged — only the class identity flipped from PowerSubsystem reactor back to HullSubsystem). Slots 4 / 6 / 7 / 8 from leaf #19 STILL HOLD as before.
+Likewise, the **property class IDs** (0x812F..0x813F, used by `Ship_SetupProperties`) are a different namespace from the **subsystem instance class IDs** (0x8021..0x8029, returned by `GetClassID`, vtable slot 1). Pre-v5 docs conflated the two.
 
 ---
 
-## PowerProperty Field Offsets [v5-validated 2026-05-28]
+## PowerProperty Field Offsets [v5-validated 2026-05-28, re-confirmed 2026-07-13]
 
-PowerProperty is the read-only template created by `App.PowerProperty_Create()` in hardpoint scripts. It stores the 5 core power parameters.
+PowerProperty is the read-only template created by `App.PowerProperty_Create()` in hardpoint scripts. It is owned by the **PoweredMaster** (ship+0x2B0) at `+0x18`. It stores the 5 core power parameters.
 
-| Offset | Type | Field | Setter Method |
-|--------|------|-------|---------------|
-| +0x48 | float | MainBatteryLimit | SetMainBatteryLimit() |
-| +0x4C | float | BackupBatteryLimit | SetBackupBatteryLimit() |
-| +0x50 | float | MainConduitCapacity | SetMainConduitCapacity() |
-| +0x54 | float | BackupConduitCapacity | SetBackupConduitCapacity() |
-| +0x58 | float | PowerOutput | SetPowerOutput() |
+| Offset | Type | Field | Setter Method | Read by |
+|--------|------|-------|---------------|---------|
+| +0x48 | float | MainBatteryLimit | SetMainBatteryLimit() | FUN_005634C0 |
+| +0x4C | float | BackupBatteryLimit | SetBackupBatteryLimit() | FUN_005634D0 |
+| +0x50 | float | MainConduitCapacity | SetMainConduitCapacity() | FUN_005634E0 (raw) / FUN_005634F0 (health-scaled) |
+| +0x54 | float | BackupConduitCapacity | SetBackupConduitCapacity() | FUN_00563520 (raw, never scaled) |
+| +0x58 | float | PowerOutput | SetPowerOutput() | FUN_005634B0 (health-scaled) |
 
 Example (Sovereign): MainBattery=200,000, BackupBattery=100,000, MainConduit=1,450, BackupConduit=250, PowerOutput=1,200.
 
-All 5 offsets confirmed via helper functions at 0x005634C0..0x00563520.
+Accessor chain (all re-read 2026-07-13): `FUN_005634A0` returns `this+0x18` (the property). `FUN_005634B0` (GetPowerOutput) returns `property[+0x58] * this[+0x34]` — i.e. **reactor output is scaled by the PoweredMaster's own damage condition**. `FUN_005634F0` similarly scales MainConduitCapacity by `this[+0x34]`. `FUN_00563520` returns BackupConduitCapacity **unscaled**.
 
 ---
-
-## PowerSubsystem (Reactor) Runtime Layout
-
-vtable at 0x00892C98. Named slot: ship+0x2C4. This is the physical reactor — it takes damage and its HP affects power output.
-
-| Offset | Type | Field | Notes |
-|--------|------|-------|-------|
-| +0x00 | ptr | vtable | 0x00892C98 |
-| +0x18 | ptr | property | PowerProperty* (read-only template) |
-| +0x30 | float | condition | Current HP (float, not percentage) |
-| +0x34 | float | conditionPct | condition / maxCondition (0.0–1.0) |
-
-The reactor itself does NOT store batteries or manage distribution. It serves as a health-scalable proxy — `GetPowerOutput()` returns `property+0x58 * conditionPct`.
-
----
-
 ## PoweredMaster (EPS Distributor) Runtime Layout
 
 vtable at 0x0088A1F0. Named slot: ship+0x2B0. This is the central power management object.
@@ -390,7 +387,22 @@ vtable at 0x0088A1F0. Named slot: ship+0x2B0. This is the central power manageme
 | +0xC4 | int | consumerCount | Number of registered power consumers |
 | +0xC8 | ptr | consumerListTail | **C5 CORRECTION**: This is the TAIL (first inserted, untouched). Pre-v5 doc said "Head". |
 | +0xCC | ptr | consumerListHead | **C5 CORRECTION**: This is the HEAD (insertion point, LIFO). Pre-v5 doc said "Tail". |
-| +0xD0 | ptr | freeListHead | Pool allocator for list nodes |
+| +0xD0 | ptr | freeListHead | Pool allocator free list |
+| +0xD4 | ptr | blockListHead | Pool allocator block list (bulk dealloc) `[added 2026-07-13]` |
+| +0xD8 | int | poolGrowthSize | **= 2**, set in ctor `[added 2026-07-13]` |
+
+**Instance size: 0xDC** (allocation in `Ship_SetupProperties` case 0x813E), which is exactly `+0xD8 + 4` — the last field. `[added 2026-07-13]`
+
+### Constructor-seeded state (FUN_00563530) `[added 2026-07-13]`
+
+The 2026-05-28 pass omitted the ctor's initial values. All power/battery/conduit fields (+0xA0..+0xBC) and the list fields (+0xC4..+0xD4) are zeroed, `+0xD8` (pool growth) is set to 2, and the two watcher pointers are seeded:
+
+- `+0x88` ← `&this[+0xB0]` (address of `mainBatteryPct`)
+- `+0x94` ← `&this[+0xB8]` (address of `backupBatteryPct`)
+
+**Critically: `+0xC0` (lastUpdateTime) is seeded to `gameTime - 1.0`, not to `gameTime`.** Because `PoweredMaster::Update` only runs its simulation when `gameTime - lastUpdateTime > 1.0`, seeding one full interval in the past means **the first power tick fires on the very first frame after spawn** rather than one second later. A reimplementation that seeds `lastUpdateTime = now` will leave every ship with an idle reactor for its first second of life.
+
+Note the batteries are zeroed here — they are filled to their limits later, in `SetupFromProperty` (Stage 2 of the init chain).
 
 Consumer list node layout: `[subsystem_ptr (4), prev (4), next (4)]` — 12 bytes each, allocated from pool at FUN_0054F720.
 
@@ -427,18 +439,18 @@ Base class for all subsystems that consume power. These fields are inherited by 
 | 0x00563780 | PoweredMaster_Update | __thiscall(float dt) | **Main power simulation tick** (once per second) |
 | 0x00562470 | PoweredSubsystem_Update | __thiscall(float dt) | Per-consumer power draw (every frame) |
 | 0x0056BC60 | ShipSubsystem::Update | __thiscall(float dt) | Base: condition tracking |
-| 0x00560470 | PowerSubsystem_Ctor | __thiscall(int param) | Reactor constructor |
+| 0x00560470 | HullSubsystem_Ctor | __thiscall(int param) | **Hull** ctor (vtable 0x00892C98, ship+0x2C4, size 0x88). **NOT a reactor** — see D4 |
 | 0x00563530 | PoweredMaster_Ctor | __thiscall(int param) | EPS distributor constructor |
 | 0x00562240 | PoweredSubsystem_Ctor | __thiscall(int param) | Base consumer constructor |
-| 0x005634A0 | PowerSubsystem_GetProperty | — | Returns this+0x18 |
-| 0x005634B0 | PowerSubsystem_GetPowerOutput | — | property+0x58 * conditionPct |
-| 0x005634C0 | PowerSubsystem_GetMainBatteryLimit | — | property+0x48 |
-| 0x005634D0 | PowerSubsystem_GetBackupBatteryLimit | — | property+0x4C |
+| 0x005634A0 | PoweredMaster_GetProperty | — | Returns this+0x18 (the PowerProperty) |
+| 0x005634B0 | PoweredMaster_GetPowerOutput | — | property+0x58 * conditionPct (+0x34) — reactor output scales with PoweredMaster damage |
+| 0x005634C0 | PoweredMaster_GetMainBatteryLimit | — | property+0x48 |
+| 0x005634D0 | PoweredMaster_GetBackupBatteryLimit | — | property+0x4C |
 | 0x005634E0 | PowerSubsystem::GetMaxMainConduitCapacity | — | property+0x50 (raw); function exists but undefined in Ghidra DB |
-| 0x005634F0 | PowerSubsystem_GetMainConduitCapacity_Scaled | — | property+0x50 * conditionPct |
-| 0x00563520 | PowerSubsystem_GetBackupConduitCapacity | — | property+0x54 (raw, not scaled) |
+| 0x005634F0 | PoweredMaster_GetMainConduitCapacity_Scaled | — | property+0x50 * conditionPct |
+| 0x00563520 | PoweredMaster_GetBackupConduitCapacity | — | property+0x54 (raw, not scaled) |
 | 0x00563700 | PoweredMaster_ComputeAvailablePower | __thiscall(float ticks) | Compute conduit limits and available pool |
-| 0x005638D0 | PoweredMaster_AddPowerToBatteries | __thiscall(float amount) | Recharge main → overflow to backup (gate: `!IsHost OR IsMultiplayer`) |
+| 0x005638D0 | PoweredMaster_AddPowerToBatteries | __thiscall(float amount) | Recharge main → overflow to backup (gate: `(!GameLive) \|\| IsHost` — **SP + host only; MP clients skip**) |
 | 0x00563A70 | PoweredMaster_DrawFromMainBattery | __thiscall(float wanted) | Mode 0: main first, then backup (host-auth gated) |
 | 0x00563BB0 | PoweredMaster_DrawFromBackupBattery | __thiscall(float wanted) | Mode 1: backup first, then main (host-auth gated) |
 | 0x00563CB0 | PoweredMaster_DrawFromBackupOnly | __thiscall(float wanted) | Mode 2: backup only (host-auth gated) |
@@ -507,6 +519,15 @@ void PoweredMaster_Update(PoweredMaster* this, float deltaTime) {
 }
 ```
 
+**Precision notes [re-read 2026-07-13]:**
+
+1. **The interval test is strict:** `if (1.0 < gameTime - lastUpdateTime)`. A frame landing exactly on the boundary does *not* tick.
+2. **`ticks` is an integer count of whole intervals** (`__ftol` of `elapsed / 1.0`), and it multiplies **both** the recharge amount *and* the conduit budgets. If the game hitches for 2.5 s, the next tick generates 2× output and grants 2× conduit throughput — the system catches up rather than losing the power. The leftover 0.5 s is preserved by the `lastUpdateTime = gameTime - fmod(elapsed, 1.0)` write, so no time is lost to rounding.
+3. **`powerDispensed` (+0xBC) is zeroed at the top of each interval**, so it measures dispensation *within the current interval only*.
+4. **Steps 3 and 4 run every frame, outside the interval block.** Battery percentages (+0xB0 / +0xB8) and the two watchers therefore refresh at frame rate even though the simulation itself is 1 Hz — this is what keeps the Engineering panel's battery bars smooth.
+5. **First tick fires immediately after spawn**, because the ctor seeds `lastUpdateTime = gameTime - 1.0` (see § Constructor-seeded state). A reimplementation seeding it to `gameTime` will stall every reactor for its first second.
+6. The disable check is `FUN_0056C350` (IsDisabled) returning 0 → generate. A disabled PoweredMaster still runs steps 2–4 (conduits are still recomputed from whatever charge remains) — **it just stops generating.** Batteries drain but do not refill.
+
 ### PoweredSubsystem_Update (FUN_00562470) — Per-Consumer Draw [v5-validated 2026-05-28]
 
 ```c
@@ -540,11 +561,18 @@ void PoweredSubsystem_Update(PoweredSubsystem* this, float deltaTime) {
         this->efficiency = 0.0;
 
     // Step 5: Compute conditionRatio
-    float fullPower = deltaTime * vtable->GetNormalPowerWanted(this);
+    float fullPower = this->frameTime * vtable->GetNormalPowerWanted(this);  // NOTE: +0x3C, not the param
     if (fullPower <= 0.0) this->conditionRatio = 1.0;       // +0x98
     else                  this->conditionRatio = this->powerReceived / fullPower;
 }
 ```
+
+**Precision notes [re-read 2026-07-13]:**
+
+1. **`conditionRatio`'s denominator reads `this->frameTime` (+0x3C), not the `deltaTime` parameter.** `ShipSubsystem::Update` stores the frame delta into +0x3C on entry, so the two are numerically equal in normal operation — but they are *different sources*, and a reimplementation that diverges them (e.g. a fixed-step consumer update inside a variable-step frame) will see the two ratios disagree.
+2. **`GetNormalPowerWanted` (vtable+0x78, slot 30) is called twice per update** — once for `powerWanted`, once for `fullPower`. It is not cached. It returns 0 when the subsystem is disabled, off (+0x9C), or has no property, which makes `powerWanted` 0 and forces `efficiency` to 0 and `conditionRatio` to 1.0.
+3. **The two ratios mean different things.** `efficiency` (+0x94) = *received / asked-for*, so a subsystem throttled to 20% that gets its full 20% reads `efficiency = 1.0`. `conditionRatio` (+0x98) = *received / what full power would have been*, so the same subsystem reads `conditionRatio = 0.2`. Consumers that scale performance by "am I getting what I asked for" use the former; those that scale by "am I at full strength" use the latter. Conflating them is an easy reimplementation bug.
+4. **Sign conventions:** `efficiency` falls to **0.0** when `powerWanted <= 0`, but `conditionRatio` rises to **1.0** when `fullPower <= 0`. They fail in opposite directions by design.
 
 ### ComputeAvailablePower (FUN_00563700)
 
@@ -569,36 +597,52 @@ float ComputeAvailablePower(PoweredMaster* this, float ticks) {
 
 **Key insight**: Main conduit capacity is health-scaled (`condPct`), backup conduit capacity is NOT. A damaged reactor reduces main power delivery but backup delivery stays constant.
 
-### C2 — AddPowerToBatteries gate is INVERTED (FUN_005638D0) [v5-validated 2026-05-28]
+### D1 — Flag-name cascade (CORRECTED 2026-07-13)
 
-**Prior doc**: "HOST-ONLY in multiplayer (gated on g_IsHost at 0x0097FA89)" — **WRONG**.
+Every gate in this system reads two bytes. Until this pass, this doc used the **inverted** pre-cascade names for both.
 
-**Binary truth** (FUN_005638D0 first line of body):
+| Address | Correct name | Meaning | Name this doc used to use (WRONG) |
+|---|---|---|---|
+| 0x0097FA88 | **HasLocalPlayer** | 1 = a local player ship exists; 0 = dedicated server | *(never used by the power math, but it gates the flag-0x20 throttle — see below)* |
+| **0x0097FA89** | **GameLive** | 1 = a multiplayer game is running; 0 = single-player / menu | ~~g_IsHost~~ |
+| **0x0097FA8A** | **IsHost** | 1 = host (with-player or dedicated); 0 = client. **SP defaults to 1.** | ~~g_IsMultiplayer~~ |
+
+**Where these names come from.** The anchor is `PlayWindow::PlayWindow` @ 0x00405C10 (`01_core_engine.c:2020`): when there is **no network object at all** (`DAT_0097fa78 == 0`, i.e. single-player) it sets `HasLocalPlayer=1, IsHost=1, GameLive=0`. Single-player therefore **sets** `0x0097FA8A` — which is why that byte cannot mean "IsMultiplayer", and why `!FA8A` cannot mean "single-player". Corroborated twice over in `09_multiplayer_game.c`: the ObjCreate relay loop (0x0069F620) runs **only** under `FA8A`, and at `0x0069CA60` the branch `FA8A && !FA88` is the one that loads the TGL string **`"Dedicated Server"`** — the binary names the configuration itself.
+
+> ⚠️ **Do not cite `MultiplayerGame_Ctor` @ 0x0069E590 as the proof.** Earlier revisions of this doc did, claiming it "writes them explicitly per mode." It does not — it writes **only `FA89`** (`09_multiplayer_game.c:6317/6321`) and merely *reads* the other two. The MP-mode writer of FA88/FA8A is `MultiplayerGame::Start` @ 0x00438C70, which is **absent from `reference/decompiled/`**. The MP-mode assignments are therefore inferred from consumers (consistently, with no contradicting site), not read from the writer.
+
+Every `DAT_0097FA89` / `DAT_0097FA8A` reference in the pseudocode below has been re-derived with these names.
+
+### D2 — AddPowerToBatteries is HOST-AUTHORITATIVE (CORRECTED)
+
+> [!CAUTION]
+> **The old "C2" section is RETRACTED.** It concluded that MP clients run battery recharge and that "in practice this gate likely never excludes anything." Both statements are false, and building to them will desync a reimplementation.
+
+**Binary truth** (FUN_005638D0, first line of body — re-read from `05_game_mission.c` on 2026-07-13):
 
 ```c
-if ((DAT_0097FA89 == '\0') || (DAT_0097FA8A != '\0')) {
+if ((DAT_0097fa89 == '\0') || (DAT_0097fa8a != '\0')) {
     // recharge logic
 }
 ```
 
-Translated: gate is `(!IsHost) || IsMultiplayer`. Truth table:
+With correct names this is **`(!GameLive) || IsHost`**. Truth table:
 
-| IsHost | IsMultiplayer | Gate value | Effective scenario |
-|---|---|---|---|
-| 0 | 0 | TRUE | SP-client (impossible config, but truthy) |
-| 0 | 1 | TRUE | MP-client RUNS recharge |
-| 1 | 0 | FALSE | SP-host SKIPS recharge |
-| 1 | 1 | TRUE | MP-host RUNS recharge |
+| GameLive | IsHost | Gate | Scenario | Recharges? |
+|---|---|---|---|---|
+| 0 | 1 | TRUE | Single-player (SP defaults IsHost=1) | **YES** |
+| 1 | 1 | TRUE | MP host / dedicated server | **YES** |
+| 1 | 0 | FALSE | **MP client** | **NO — never** |
 
-Net effect: recharge runs everywhere EXCEPT the SP-host config. But SP-host doesn't typically exist as a meaningful state (in SP, IsHost is usually 0). In practice this gate likely never excludes anything.
+**Net effect: in a live multiplayer game, clients do not generate or store power at all.** Battery charge is produced solely by the host and reaches clients via StateUpdate replication. This is coherent with the Draw functions (D3/C3 below), where clients are likewise forbidden from mutating battery levels — together the two form a clean host-authority + client-prediction model.
 
-The actual host-authority over battery state is enforced inside the Draw functions (see C3), not here.
+For a clean-room reimplementation: **the server owns the batteries. Clients must not run the recharge step.**
 
 ```c
-// Recharges batteries from reactor output
-// Gate: (!IsHost) || IsMultiplayer — runs everywhere except SP-host
+// Recharges batteries from reactor output.
+// Gate: (!GameLive) || IsHost  — i.e. SP and host only; MP clients skip entirely.
 void AddPowerToBatteries(PoweredMaster* this, float amount) {
-    if ((DAT_0097FA89 == 0) || (DAT_0097FA8A != 0)) {
+    if ((DAT_0097fa89 == 0) || (DAT_0097fa8a != 0)) {
         float mainSpace = GetMainBatteryLimit() - this->mainBatteryPower;
 
         if (amount <= mainSpace) {
@@ -623,77 +667,99 @@ void AddPowerToBatteries(PoweredMaster* this, float amount) {
 }
 ```
 
-### C3 — Client-Side Prediction in Draw Functions [v5-validated 2026-05-28]
+### C3/D1 — Host authority + client prediction in the Draw functions [labels corrected 2026-07-13]
 
-This is **fundamental client-prediction architecture** that the prior doc completely missed.
-
-All three Draw functions (FUN_00563A70 DrawFromMainBattery, FUN_00563BB0 DrawFromBackupBattery, FUN_00563CB0 DrawFromBackupOnly) start with the same host-authority preamble:
+All three Draw functions (FUN_00563A70 DrawFromMainBattery, FUN_00563BB0 DrawFromBackupBattery, FUN_00563CB0 DrawFromBackupOnly) open with the same authority preamble. The byte comparisons below are verbatim from the binary; only the *labels* have changed from the 2026-05-28 pass.
 
 ```c
-bool bVar3 = true;       // mutate-allowed flag
-bool bVar5 = true;       // early-return-allowed flag
+bool bVar3 = true;       // "may mutate battery levels"
+bool bVar5 = true;       // "may early-return the partial amount when starved"
 
-if (DAT_0097FA89 != '\0') {                                  // host build
-    iVar4 = FUN_004069B0();                                  // get local player ship
-    iVar2 = *(int *)(param_1 + 0x40);                        // consumer->ownerShip
+if (DAT_0097fa89 != '\0') {                                  // GameLive — a MP game is running
+    iVar4 = FUN_004069b0();                                  // local player's ship
+    iVar2 = *(int *)(in_ECX + 0x40);                         // consumer -> ownerShip
 
-    if (DAT_0097FA8A == '\0') {                              // SP-host
-        bVar5 = (iVar2 == iVar4);
-        bVar3 = false;                                       // NEVER mutate in SP-host
-    } else if ((iVar2 != iVar4)
-            && (*(int *)(iVar2 + 0x2E4) != 0)) {             // MP, foreign player-owned ship
-                                                             // [v5-clarification 2026-05-29:
-                                                             //  ship+0x2E4 = NetPlayerID; 0 = AI/no owner,
-                                                             //  nonzero = owned by some player. Anchor:
-                                                             //  IsLocalPlayerShip @ 0x005AE140 uses the
-                                                             //  same predicate.]
-        bVar5 = false;
+    if (DAT_0097fa8a == '\0') {                              // NOT host  => we are an MP CLIENT
+        bVar5 = (iVar2 == iVar4);                            // honest partial only for MY OWN ship
+        bVar3 = false;                                       // CLIENTS NEVER MUTATE BATTERIES
+    }
+    else if ((iVar2 != iVar4)                                // we are HOST, and this is
+          && (*(int *)(iVar2 + 0x2e4) != 0)) {               // some OTHER player's ship
+        bVar5 = false;                                       // (ship+0x2E4 = NetPlayerID; 0 = AI/no owner)
     }
 }
-
-// ...subsequent code uses `if (bVar3) { mutate battery; }` and
-// `if (bVar5) { early-return when depleted; }`
 ```
 
-**Implication for clean-room**: clients CALCULATE what they would have drawn (returning the value to the caller), but do NOT mutate authoritative battery state at `+0xAC` / `+0xB4`. The host's batteries are the source of truth; client-side battery values are predictive only. The Draw function still returns a power amount so the consumer can compute its `efficiency` and `conditionRatio` locally — but the underlying battery levels are reconciled via StateUpdate (see Network Propagation section).
+Reading it with the corrected names, the design is clean:
 
-The prior doc's naive `this->mainBatteryPower -= wanted` pseudocode is misleading and must be re-written with the bVar3/bVar5 gating.
+| Context | GameLive | IsHost | bVar3 (mutate) | bVar5 (honest partial) |
+|---|---|---|---|---|
+| Single-player | 0 | — | **true** | true |
+| MP host, own/AI ship | 1 | 1 | **true** | true |
+| MP host, another player's ship | 1 | 1 | **true** | false |
+| **MP client, any ship** | 1 | 0 | **false** | true only for own ship |
 
-### DrawFromMainBattery (FUN_00563A70) — Mode 0 [v5-validated 2026-05-28]
+**Implication for clean-room.** In a live MP game a client never writes `+0xAC` / `+0xB4`. It still *calls* the Draw function so the consumer can derive `efficiency` and `conditionRatio` locally (client prediction), but authoritative battery levels come from the host via StateUpdate. Combined with D2 (clients don't recharge either), **battery state is 100% host-owned.**
+
+`bVar5` is the subtler half: when it is false, a starved Draw **returns the full requested amount anyway** rather than the partial. That means a host simulating *another player's* ship, and a client simulating *someone else's* ship, both optimistically report "you got everything you asked for" — the truth arrives with the next StateUpdate. Only the machine that owns the ship sees an honest brown-out locally.
+
+### DrawFromMainBattery (FUN_00563A70) — Mode 0 [pseudocode corrected 2026-07-13]
+
+> [!WARNING]
+> The 2026-05-28 pseudocode for this function was wrong in three ways: it put `powerDispensed` accounting *outside* the host-only guard, it summed `fromMain + fromBackup` as the starved return value, and it ignored `bVar5` entirely. Corrected below against the decompile.
 
 ```c
-// Returns actual power drawn (may be less than requested)
+// Returns the power granted to the consumer. NOTE: this is NOT always the amount
+// actually removed from the batteries — see bVar3/bVar5 above.
 float DrawFromMainBattery(PoweredMaster* this, float wanted) {
-    // [C3 preamble: bVar3, bVar5 set from host-auth gating — see above]
+    // [preamble sets bVar3 (may mutate) and bVar5 (may report partial)]
 
-    // Check if mainConduitCurrent can supply
-    if (this->mainConduitCurrent >= wanted) {   // +0xA4
-        // Fully satisfied from main conduit
-        this->mainConduitCurrent -= wanted;
-        if (bVar3) this->mainBatteryPower -= wanted;   // +0xAC (host-only mutate)
-        this->powerDispensed += wanted;                // +0xBC
+    float mainAvail = this->mainConduitCurrent;        // +0xA4
+
+    // ---- Case 1: main conduit alone can cover it ----
+    if (mainAvail >= wanted) {
+        this->mainConduitCurrent = mainAvail - wanted; // conduit budget ALWAYS decremented
+        if (bVar3) {
+            this->mainBatteryPower -= wanted;          // +0xAC  (host only)
+            this->powerDispensed   += wanted;          // +0xBC  (host only — inside the guard!)
+        }
         return wanted;
     }
 
-    // Main conduit partially satisfied; try backup
-    float fromMain = this->mainConduitCurrent;
+    // ---- Case 2: drain main conduit dry, ask backup for the remainder ----
     this->mainConduitCurrent = 0;
+    float remaining = wanted - mainAvail;
+    if (bVar3)
+        this->mainBatteryPower -= mainAvail;           // +0xAC (host only)
 
-    float remaining = wanted - fromMain;
-    if (this->backupConduitCurrent >= remaining) {     // +0xA8
+    if (this->backupConduitCurrent >= remaining) {     // +0xA8 — backup covers the rest
         this->backupConduitCurrent -= remaining;
-        if (bVar3) this->backupBatteryPower -= remaining;  // +0xB4 (host-only mutate)
-        this->powerDispensed += wanted;
+        if (bVar3) {
+            this->backupBatteryPower -= remaining;     // +0xB4 (host only)
+            this->powerDispensed     += wanted;        // (host only)
+        }
         return wanted;
     }
 
-    // Both conduits depleted — return partial (unless bVar5 says skip)
-    float fromBackup = this->backupConduitCurrent;
+    // ---- Case 3: BOTH conduits starved ----
     this->backupConduitCurrent = 0;
-    this->powerDispensed += fromMain + fromBackup;
-    return fromMain + fromBackup;
+    if (bVar3)
+        this->powerDispensed += mainAvail;             // only what main actually gave
+
+    if (bVar5)
+        return mainAvail;        // honest brown-out: consumer sees the shortfall
+
+    return wanted;               // optimistic: non-owning simulators pretend it was satisfied
 }
 ```
+
+Three behaviours a reimplementation must preserve:
+
+1. **Conduit budgets (`+0xA4` / `+0xA8`) are always decremented, on every machine** — they are per-interval throughput counters, not authoritative state, so they are safe to burn down locally. Only the *batteries* are host-gated.
+2. **`powerDispensed` (+0xBC) only accumulates on the host.** A client's telemetry for "power dispensed this interval" stays at zero.
+3. **The starved return is `mainAvail`, not `mainAvail + fromBackup`.** In case 3 the backup conduit contributes nothing to the returned figure — the binary zeroes it and never adds it in.
+
+> **Decompiler artifact, flagged:** in case 3 the raw output contains a self-assignment `*(+0xb4) = *(+0xb4);` inside the `bVar3` guard. This is almost certainly a dead store left by the optimizer (the backup battery should logically be debited by whatever the backup conduit still held, which is zero at that point in the starved path). It has no observable effect; a reimplementation should simply not debit the backup battery in the starved branch.
 
 ### DrawFromBackupBattery (FUN_00563BB0) — Mode 1
 
@@ -710,7 +776,8 @@ Only draws from backup conduit. If backup is depleted, returns 0 — does NOT fa
 ```
 Per-second tick (FUN_00563780 PoweredMaster_Update):
   1. GENERATE: powerOutput * condPct  →  add to main battery, overflow to backup
-                                         [gated by (!IsHost OR IsMultiplayer)]
+                                         [gated by (!GameLive) || IsHost
+                                          => SP and HOST only; MP clients never generate]
   2. COMPUTE:  mainConduit = min(mainBattery, mainCapacity * condPct)
               backupConduit = min(backupBattery, backupCapacity)
               availablePower = mainConduit + backupConduit
@@ -1507,13 +1574,24 @@ while (bytesWritten < 10) {                    // 10-byte budget per tick
 The `isOwnShip` flag is determined in `Ship_WriteStateUpdate` (FUN_005B17F0) by comparing object IDs:
 
 ```c
-// isOwnShip = (ship->objectID == peer->shipObjectID) && IsMultiplayer
-// ship+0x04 = objectID (assigned at creation)
-// peer+0x0C = shipObjectID (set when player selects ship)
-// 0x0097FA8A = IsMultiplayer flag
+// isOwnShip = (ship->objectID == peer->shipObjectID) && IsHost
+// ship+0x04  = objectID (assigned at creation)
+// peer+0x0C  = shipObjectID (set when player selects ship)
+// 0x0097FA8A = IsHost   (1 = host or single-player; 0 = client)
 ```
 
 This is an **object ID comparison**, not a connection ID comparison. When the host is writing state for ship X and sending it to the player who owns ship X, `isOwnShip = 1` and power data is omitted. This prevents the server from overwriting the owner's local slider settings with potentially stale data.
+
+**Only the host ever computes `isOwnShip`** — and that is not incidental, it is the whole authority model in one branch. A client (`IsHost == 0`) takes a different exit from `Ship_WriteStateUpdate` altogether (`05_game_mission.c:60578`): it sets `flags |= 0x80` and jumps *past* both the kinematic and subsystem blocks, so a client's StateUpdate never carries flag `0x20` at all. Subsystem power state is host-authored, full stop — which is the serialization-side mirror of **D2** (clients never recharge) and **C3** (clients never mutate batteries). Three independent code paths, one consistent rule.
+
+The host's own flag-0x20 emission is then rate-throttled by player count, and the threshold depends on `HasLocalPlayer` (`0x0097FA88`):
+
+| Configuration | Throttle engages when | Why |
+|---|---|---|
+| Dedicated server (`HasLocalPlayer == 0`) | `playerCount > 1` | every player is remote |
+| Listen host (`HasLocalPlayer == 1`) | `playerCount > 2` | the host does not count itself |
+
+Both paths are further gated on `DAT_0097FAA2` (the "Settings byte 2" shipped in the opcode-0x00 Settings packet); with that byte clear, no throttle is applied and flag `0x20` goes out every tick.
 
 ---
 
@@ -1608,5 +1686,5 @@ This is consistent with Star Trek engineering: backup/auxiliary power for stealt
 - [shield-system.md](shield-system.md) — Shield recharge is power-budget based (efficiency affects recharge rate); ShieldGenerator vtable 0x00892F34 at ship+0x2C0
 - [repair-tractor-analysis.md](repair-tractor-analysis.md) — Repair and tractor power consumption
 - [../protocol/stateupdate-subsystem-wire-format.md](../protocol/stateupdate-subsystem-wire-format.md) — PoweredSubsystem::WriteState serialization (cross-anchor for FUN_00562960 / FUN_005629D0)
-- [../protocol/subsystem-integrity-hash.md](../protocol/subsystem-integrity-hash.md) — Subsystem integrity hash; **CASCADE PENDING** for slot 1 (+0x2C4) reversion from HullSubsystem back to PowerSubsystem reactor
+- [../protocol/subsystem-integrity-hash.md](../protocol/subsystem-integrity-hash.md) — Subsystem integrity hash. **No cascade owed** [resolved 2026-07-13]: leaf #19's original attribution of slot +0x2C4 to HullSubsystem was correct all along. The rev-1 "correction" that flipped it to a PowerSubsystem reactor has been withdrawn — see D4.
 - [../protocol/wire-format-spec.md](../protocol/wire-format-spec.md) — Named Slot Layout (source of truth for 12-slot identities); MultiplayerGame forwarded event list

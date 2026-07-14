@@ -1009,20 +1009,38 @@ static VOID CALLBACK DedicatedServerTimerProc(HWND hwnd, UINT msg,
 
         ProxyLog("  DS_TIMER[0]: Setting flags (poll %d, nest=%d)", polls, nestLvl);
 
-        /* Direct memory writes for critical flags
-         * 0x0097FA88 = IsClient (0=host, 1=client) - NOT "IsHost"!
-         * 0x0097FA89 = IsHost   (1=host, 0=client) - the REAL IsHost flag
-         * 0x0097FA8A = IsMultiplayer (1=MP active)
-         * Stock host: IsClient=0, IsHost=1, IsMp=1
-         * Stock client: IsClient=1, IsHost=0, IsMp=0
+        /* Direct memory writes for critical flags.
+         *
+         * Corrected 2026-07-14 -- the VALUES below were always right; the old comments
+         * had FA89/FA8A swapped. Shipped names come from the SWIG export table
+         * (swig_UtopiaModule_IsClient/IsMultiplayer/IsHost read +0x88/+0x89/+0x8A):
+         *
+         *   0x0097FA88 = HasLocalPlayer (shipped: IsClient) - 1 = owns a local player
+         *                ship. TRUE on a client AND on a listen host. 0 ONLY on a
+         *                dedicated server -- which is exactly why we clear it.
+         *   0x0097FA89 = GameLive       (shipped: IsMultiplayer) - 1 = live MP game.
+         *   0x0097FA8A = IsHost         (shipped: IsHost) - 1 = host OR single-player.
+         *
+         *   Dedicated server (us): HasLocalPlayer=0, GameLive=1, IsHost=1
+         *   Listen host:           HasLocalPlayer=1, GameLive=1, IsHost=1
+         *   Client:                HasLocalPlayer=1, GameLive=1, IsHost=0
+         *
+         * (The old comment claimed a client has "IsMp=0" -- i.e. a client not in
+         * multiplayer. That was the mislabel talking.)
+         *
+         * FA88=0 is load-bearing: at 0x0069CA60 the branch (IsHost && !HasLocalPlayer)
+         * is what makes stock BC render our player-list entry as "Dedicated Server",
+         * and at 0x0069E590 it is what makes MultiplayerGame_Ctor SKIP the host's
+         * self-registration block -- which is why we must drive NewPlayerInGame
+         * ourselves from GameLoopTimerProc.
          */
         VirtualProtect((void*)0x0097FA88, 4, PAGE_READWRITE, &oldProt);
-        *(BYTE*)0x0097FA88 = 0;  /* IsClient = 0 (we are the host, NOT a client) */
-        *(BYTE*)0x0097FA89 = 1;  /* IsHost = 1 (we ARE the host) */
-        *(BYTE*)0x0097FA8A = 1;  /* IsMultiplayer = 1 */
+        *(BYTE*)0x0097FA88 = 0;  /* HasLocalPlayer = 0 (dedicated: no local player ship) */
+        *(BYTE*)0x0097FA89 = 1;  /* GameLive       = 1 (a live MP game is running) */
+        *(BYTE*)0x0097FA8A = 1;  /* IsHost         = 1 (we ARE the host) */
         VirtualProtect((void*)0x0097FA88, 4, oldProt, &oldProt);
 
-        ProxyLog("  DS_TIMER[0]: Direct flags: IsClient=%d IsHost=%d IsMultiplayer=%d",
+        ProxyLog("  DS_TIMER[0]: Direct flags: HasLocalPlayer=%d GameLive=%d IsHost=%d",
                  (int)*(BYTE*)0x0097FA88, (int)*(BYTE*)0x0097FA89,
                  (int)*(BYTE*)0x0097FA8A);
 
@@ -1273,20 +1291,23 @@ static VOID CALLBACK DedicatedServerTimerProc(HWND hwnd, UINT msg,
                      (wsnSock == qrSock) ? "MATCH" : "*** MISMATCH ***");
         }
 
-        /* Set IsClient=0 (DAT_0097fa89) for dedicated server mode.
-         * The MultiplayerGame constructor ALWAYS sets IsClient=1 at the end.
-         * In vanilla, the config reader at ~0x00438880 reads "Dedicated Server"
-         * from config and restores IsClient=0 post-construction. We bypass that
-         * code path, so we must set it directly.
-         * Reinforce correct flag state after MultiplayerGame creation:
-         *   0x0097FA88 = IsClient = 0 (we are the host)
-         *   0x0097FA89 = IsHost = 1 (we ARE the host)
-         * This is needed because CreateMultiplayerGame may alter these flags. */
+        /* Re-assert dedicated-server flag state after MultiplayerGame creation.
+         *
+         * Corrected 2026-07-14 (flag-label cascade -- values unchanged, names fixed):
+         *   0x0097FA88 = HasLocalPlayer = 0  (we own no local player ship)
+         *   0x0097FA89 = GameLive       = 1  (a live MP game is running)
+         *
+         * NOTE: MultiplayerGame_Ctor (0x0069E590) writes ONLY 0x0097FA89 -- it clears
+         * it while draining the pending-action queue, then sets it back to 1. It does
+         * NOT touch HasLocalPlayer or IsHost. (The old comment here claimed the ctor
+         * "ALWAYS sets IsClient=1 at the end"; that is not what the decompile shows.)
+         * We re-assert anyway because it is cheap and the surrounding bootstrap is
+         * order-sensitive. */
         {
             DWORD oldProt;
             VirtualProtect((void*)0x0097FA88, 2, PAGE_READWRITE, &oldProt);
-            *(BYTE*)0x0097FA88 = 0;  /* IsClient = 0 */
-            *(BYTE*)0x0097FA89 = 1;  /* IsHost = 1 */
+            *(BYTE*)0x0097FA88 = 0;  /* HasLocalPlayer = 0 */
+            *(BYTE*)0x0097FA89 = 1;  /* GameLive       = 1 */
             VirtualProtect((void*)0x0097FA88, 2, oldProt, &oldProt);
             ProxyLog("  DS_TIMER[3]: Reinforced IsClient=0 IsHost=1 for dedicated server mode");
         }
@@ -1314,11 +1335,15 @@ static VOID CALLBACK DedicatedServerTimerProc(HWND hwnd, UINT msg,
                 csm = *(DWORD*)0x0097fa80;
             ProxyLog("  DS_TIMER[3]: ChecksumManager(0x0097fa80)=0x%08X", csm);
             if (csm) {
-                /* Also check 0x0097fa8a (IsMultiplayer/networking-active flag) */
-                BYTE netActive = 0;
+                /* 0x0097fa8a is IsHost (1 = host or SP; 0 = client) -- NOT a
+                 * "networking-active" flag. It reads 1 on our dedicated server
+                 * because we ARE the host, which is why the old label appeared to
+                 * work. The real "is networking up" test is DAT_0097FA78 != NULL
+                 * (the TGWinsockNetwork singleton). Relabeled 2026-07-14. */
+                BYTE isHost = 0;
                 if (!IsBadReadPtr((void*)0x0097fa8a, 1))
-                    netActive = *(BYTE*)0x0097fa8a;
-                ProxyLog("  DS_TIMER[3]: DAT_0097fa8a(netActive)=%d", netActive);
+                    isHost = *(BYTE*)0x0097fa8a;
+                ProxyLog("  DS_TIMER[3]: DAT_0097fa8a(IsHost)=%d", isHost);
             } else {
                 ProxyLog("  DS_TIMER[3]: WARNING - ChecksumManager is NULL! Checksum exchange will fail.");
             }

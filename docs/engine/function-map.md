@@ -1148,8 +1148,9 @@ ADDRESS     IDENTIFIER                          CATEGORY
 0x0097FA78  WSN pointer              (UtopiaModule+0x78)
 0x0097FA7C  GameSpy pointer          (UtopiaModule+0x7C)
 0x0097FA80  NetFile/ChecksumMgr      (UtopiaModule+0x80)
-0x0097FA88  IsHost (BYTE)            (UtopiaModule+0x88)
-0x0097FA8A  IsMultiplayer (BYTE)     (UtopiaModule+0x8A)
+0x0097FA88  HasLocalPlayer (BYTE)    (UtopiaModule+0x88; shipped name IsClient)
+0x0097FA89  GameLive (BYTE)          (UtopiaModule+0x89; shipped name IsMultiplayer)
+0x0097FA8A  IsHost (BYTE)            (UtopiaModule+0x8A) - 1 = host OR single-player
 0x0099EE38  Python nesting counter
 0x009a09d0  Clock object ptr         (+0x90=gameTime, +0x54=frameTime)
 ```

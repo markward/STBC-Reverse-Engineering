@@ -68,7 +68,7 @@ evidence:
     completeness: 78.27
     confidence: high
     note: "Pre-v5 completeness 11.93; reaches structural ceiling after rename + prototype + plate."
-  - claim: "Group-name strings: `NoMe` at 0x008E5528 and `Forward` at 0x008D94A0. Both built by MultiplayerGame_Ctor at 0x0069E590; each is a 0x14-byte struct with vtable `PTR_FUN_00894684`, registered on TGNetwork's group table at `network+0xF4` via FUN_006B70D0. Group construction is gated on `DAT_0097FA8A` (g_IsMultiplayer) AND `DAT_0097FA78` (TGWinsockNetwork singleton) being non-zero."
+  - claim: "Group-name strings: `NoMe` at 0x008E5528 and `Forward` at 0x008D94A0. Both built by MultiplayerGame_Ctor at 0x0069E590; each is a 0x14-byte struct with vtable `PTR_FUN_00894684`, registered on TGNetwork's group table at `network+0xF4` via FUN_006B70D0. Group construction is gated on `DAT_0097FA8A` (**IsHost**, NOT IsMultiplayer) AND `DAT_0097FA78` (TGWinsockNetwork singleton) being non-zero. **Both groups therefore exist only on the HOST — a client's group table is empty**, and `TGWinsockNetwork_SendTGMessageToGroup` (0x006B4DE0) returns 0x10 (not-found) on a miss, so a group send from a client is a SILENT NO-OP."
     address: 0x0069e590
     function: MultiplayerGame_Ctor
     completeness: 5.39
@@ -292,7 +292,13 @@ All writes are **little-endian** (native x86 store instructions).
 Each group is a 0x14-byte struct with vtable `PTR_FUN_00894684`. The constructor strcpy-style
 copies the group name, then calls `FUN_006B70D0` (group register) which inserts into the
 TGNetwork group table at `network+0xF4`. Both groups are built **only if** `DAT_0097FA8A`
-(g_IsMultiplayer) AND `DAT_0097FA78` (TGWinsockNetwork singleton) are both non-zero.
+(**IsHost**) AND `DAT_0097FA78` (TGWinsockNetwork singleton) are both non-zero.
+
+> ⚠️ **Both groups are HOST-ONLY artifacts.** A client has an empty group table, so
+> `pNetwork.SendTGMessageToGroup("NoMe", msg)` on a client **sends nothing and fails silently**
+> (returns 0x10). Client-side mod code must use `pNetwork.SendTGMessage(pNetwork.GetHostID(), msg)`
+> and let the host relay — this is exactly the branch the C++ egress helper
+> `MultiplayerGame::SendEventMessage` (0x006A17C0) takes.
 
 ## Byte-By-Byte Wire Example: CHAT_MESSAGE
 

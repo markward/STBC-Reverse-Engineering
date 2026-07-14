@@ -10,7 +10,11 @@ binary:
   name: STBC.exe
   size: 6394712
   base: 0x00400000
-status: verified
+status: disputed
+disputed_reason: >
+  Demoted from `verified` on 2026-07-14 by the renderer census. Three load-bearing claims in this
+  doc are wrong (see the WARNING below). This is the second time a `verified` v5 doc has proven
+  incomplete rather than incorrect on addresses — cf. the ai-architecture.md re-audit.
 evidence:
   - claim: "NiObject vtable at 0x00898b94 — 12 slots, 0x30 bytes"
     address: 0x00898b94
@@ -175,8 +179,28 @@ supersedes:
 
 # NetImmerse 3.1 Vtable Map (stbc.exe)
 
+> [!WARNING]
+> **DEMOTED to `status: disputed` on 2026-07-14 by the renderer census**
+> ([renderer-function-map.md](renderer-function-map.md)). Three load-bearing claims below are wrong:
+>
+> 1. **The vtable at `0x00898D44` is `NiRawImageData`**, not "possibly NiCamera" as this doc
+>    speculates. (`GetRTTI` @ `0x007E08F0` → `0x009A15D0`.) **`NiCamera`'s vtable is `0x0089902C`**
+>    (RTTI `0x009A1908`), sizeof `0x224`.
+> 2. **`NiNode` has 44 slots, not 43** (0–43, adding 5 over `NiAVObject`'s 39), plus a **6-slot
+>    secondary vtable at `0x00898FDC`** for the embedded child array — which this doc omits entirely.
+> 3. **The `NiNode` vtable is written by the ctor `0x007E37C0`, not the factory `FUN_007E5450`.**
+>
+> Separately, and more seriously: **the `Ni*` function names this doc relies on are contaminated.**
+> The streaming quartet is rotated (slot 4 is `LoadBinary`, not `RegisterStreamables`) and class
+> blocks were named after derived classes instead of the bases they implement. See
+> [renderer-function-map.md § 11](renderer-function-map.md) before trusting any name here.
+>
+> The *addresses* in this doc remain broadly sound; the *labels* and *slot counts* do not. This is the
+> second `verified` v5 doc to fail this way — see the standing note in the user's memory that "verified"
+> means anchored-on-addresses, **not** complete or correctly-labeled.
+
 > [!NOTE]
-> This doc is `status: verified`. The 7 vtable addresses, constructor chain, `__purecall`
+> This doc was `status: verified`. The 7 vtable addresses, constructor chain, `__purecall`
 > stub, per-class NiRTTI ptr storage, global counter, factory hash table cross-link,
 > universal slot 11 no-op, and 12 individually-decompiled slot samples are v5-anchored
 > against the current Ghidra import (2026-05-28). The remaining ~226 of 238 vtable slot

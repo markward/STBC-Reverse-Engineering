@@ -32,7 +32,7 @@ Wire formats, opcodes, and serialization for BC's multiplayer protocol.
 | [set-phaser-level-protocol.md](set-phaser-level-protocol.md) | SetPhaserLevel (opcode 0x12): TGCharEvent wire format |
 | [collision-effect-protocol.md](collision-effect-protocol.md) | CollisionEffect (opcode 0x15): contact point compression, handler validation |
 | [stateupdate-subsystem-wire-format.md](stateupdate-subsystem-wire-format.md) | Subsystem health wire format: linked list order, WriteState formats |
-| [subsystem-integrity-hash.md](subsystem-integrity-hash.md) | Subsystem hash (anti-cheat): dead code in MP |
+| [subsystem-integrity-hash.md](subsystem-integrity-hash.md) | Subsystem hash (anti-cheat): **LIVE in MP** — every client emits it, the host validates it and kicks on mismatch |
 | [cf16-precision-analysis.md](cf16-precision-analysis.md) | CF16 precision tables and mod compatibility |
 | [cf16-explosion-encoding.md](cf16-explosion-encoding.md) | CF16 explosion encoding analysis |
 | [objcreate-serialization.md](objcreate-serialization.md) | Full object serialization chain |

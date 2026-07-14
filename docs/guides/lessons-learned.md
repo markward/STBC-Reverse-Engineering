@@ -68,15 +68,62 @@ which is within the stock's expected window.
   player connecting to an empty server (no peers to compare against). Flag=1 triggers
   FUN_006f3f30 which appends bogus mismatch correction data.
 
+## A mislabeled global does not stay contained in a name
+
+**`DAT_0097fa8a` was labeled "IsMultiplayer" for months. It is `IsHost`.** The real names were sitting
+in the SWIG export table the entire time — `swig_UtopiaModule_IsClient` reads `+0x88`,
+`IsMultiplayer` reads `+0x89`, `IsHost` reads `+0x8A`. `0x89` and `0x8A` had simply been **swapped**.
+
+The tempting reassurance — *"only the name is wrong; the documented behavior still holds"* — is
+**false**, and we have the receipts:
+
+- The subsystem anti-cheat hash was certified **"dead code in multiplayer"**, with a whole "Dead Code
+  Proof" section built on it. It is **live**: every client emits it, the host validates it and kicks on
+  mismatch. We had labeled our own load-bearing patch (`PatchSubsystemHashCheck`) a safety no-op — when
+  it is the only thing stopping the server from booting every player who joins. **The false kicks we
+  actually observed were never consistent with "dead code." That was the tell, and it was ignored for
+  six weeks.**
+- The `0x80` StateUpdate flag was written up as an **unexplained client/host desync**. It is just the
+  client arm of a host/client branch. **We documented a bug that does not exist.**
+- `FUN_00445d90`'s "when IsMultiplayer, zero the server address and force port 0x5655" is *nonsense*
+  for a client. As "when **IsHost**", it is obvious: a host has no server to dial and binds the
+  well-known port. **The wrong name made an incoherent claim look normal.**
+- `objcreate-unknown-species-analysis.md` invented a section titled *"Relay Loop Gating (Not Explicit
+  IsHost Check)"* to explain away a gate that is **right there in the code** (`JZ 0x0069F705`). The
+  mislabel didn't just cause an error — it caused a *fabricated mechanism* to cover for the error.
+
+**The lessons:**
+
+1. **Downstream authors reason *from* the name, not from the address.** A bad label silently
+   manufactures conclusions.
+2. **The conclusions that survive, survive by coincidence.** A dedicated server is both "in MP" *and*
+   "the host", so the two labels agree on our box and disagree everywhere else. That is why this
+   persisted so long: everything looked fine *in the only configuration we test*.
+3. **Never grep for the label — grep for the address.** `IsMultiplayer` is the *correct* shipped name
+   for `0x0097FA89`, so a string search both misses real bugs and flags correct code. Two affected docs
+   carried the mislabel in prose with no label string at all.
+4. **When a gate's stated purpose does not make engineering sense, suspect the label before you suspect
+   the original developers.**
+5. **The rot spreads past the flag.** In `server-side-computation-model.md` the flag mislabel made a
+   *field* mislabel plausible (`ship+0x2E4` read as "aiController" when it is **NetPlayerID**) —
+   because "host excludes ships with X≠0" reads naturally as "host excludes AI ships" once you think
+   the flag says "host". Wherever a doc reasons *flag → therefore this field means F*, the field
+   identity is downstream of the flag and must be re-derived too.
+
+Full method and work-list: [flag-label-cascade-sweep.md](flag-label-cascade-sweep.md).
+
 ## Architecture Insights
 - The game's event system is the backbone: TGNetwork generates events -> EventManager dispatches -> handlers process. Without proper event generation, nothing works.
 - Setting flags and pointers manually is not sufficient. The internal state machines have initialization sequences that set up callbacks, queues, and plumbing that raw memory writes don't replicate.
 - The normal game flow uses Python scripts to drive the UI, which triggers C++ functions in the right sequence. Our C-level bootstrap skips some of these steps.
 
 ## Network Protocol Discoveries
-- **StateUpdate flags are direction-dependent**: C->S always uses 0x80 (WPN), S->C always uses
-  0x20 (SUB). These are mutually exclusive by direction. The decompiled code at FUN_005b17f0
-  checks `DAT_0097fa8a` (IsMultiplayer) which may have different values on client vs host side.
+- **StateUpdate flags are direction-dependent — and here is *why***: `FUN_005b17f0` sets `0x80` (WPN)
+  when `DAT_0097fa8a` (**IsHost**) is *clear* — i.e. it is serializing on a **client** — and `0x20`
+  (SUB) otherwise. They are the two arms of one host/client branch, which is exactly why C->S is always
+  `0x80` and S->C is always `0x20`.
+  *(This bullet previously reported a "mystery" in which `IsMultiplayer` seemed to hold different values
+  on client and host. There was no mystery — the flag was mislabeled. It is the host bit.)*
   See [docs/message-trace-vs-packet-trace.md](../protocol/message-trace-vs-packet-trace.md).
 - **Empty StateUpdates caused disconnect (FIXED)**: Server was sending flags=0x00 because
   ship+0x284 was NULL. Fixed by DeferredInitObject (loads NIF model → creates subsystems).

@@ -76,12 +76,12 @@ evidence:
     completeness: 0.00
     confidence: high
     note: "Stream-primitives ground truth; manipulates TGBufferStream +0x2C bit-pack state"
-  - claim: "Anti-cheat subsystem hash is DEAD CODE on the multiplayer path"
+  - claim: "Anti-cheat subsystem hash is LIVE in multiplayer: every client emits it, the host validates it and kicks on mismatch"
     address: 0x005b17f0
-    function: FUN_005b17f0
+    function: Ship_WriteStateUpdate
     completeness: 0.00
     confidence: high
-    note: "Sender gates hash compute on bVar17 = (DAT_0097fa8a == 0) — i.e. single-player only. MP path WriteBit(0) and skips ComputeSubsystemHash entirely"
+    note: "CORRECTION 2026-07-14 (previously claimed 'DEAD CODE on the multiplayer path' at confidence:high — it was the OPPOSITE of the truth). The old claim was a pure artifact of labeling DAT_0097fa8a 'IsMultiplayer'; it is IsHost. SENDER (0x005b17f0, 05_game_mission.c:60481): bVar18 = (DAT_0097fa8a == 0) = IsHost==0 = I am a CLIENT; inside the absolute-position branch a client does WriteBit(1) + ComputeSubsystemHash (FUN_005b5eb0). RECEIVER (Ship_ReadStateUpdate 0x005b21c0, :60835): 'if (hashBit && DAT_0097fa8a != 0 && recomputed != wireHash)' posts event 0x008000F6 carrying the offender's NetPlayerID (ship+0x2E4) — the kick. The two gates are EXACT COMPLEMENTS. The old note also cited the wrong variable: bVar17 is the force-update timer, not the hash gate."
   - claim: "Subsystem hash iterates 12 fixed slots from ship+0x27C using +0x34..+0x60 sub-offsets (FUN_005b5eb0 ComputeSubsystemHash)"
     address: 0x005b5eb0
     function: FUN_005b5eb0
@@ -119,7 +119,7 @@ supersedes:
 # Star Trek: Bridge Commander - Multiplayer Wire Format Specification
 
 > [!NOTE]
-> This doc is `status: partial`. The 3-dispatcher overview, opcode jump table (41 entries, 0x02-0x2A), 29 event-handler registrations, key globals, subsystem catalog, and anti-cheat hash dead-code claim are v5-validated against the current Ghidra import (2026-05-28). Settings packet wire layout was corrected to bit-pack form (was previously documented as byte-form — material for any decoder). Subsystem catalog ship+0x2BC and ship+0x2D4 slot identities corrected (cross-doc disagreement #4 resolved; subsystem-integrity-hash.md is canonical). This doc is a **hub** — it consolidates summary tables for the protocol family; per-opcode detail lives in the linked companion docs. See [docs/guides/v5-evidence-header.md](../guides/v5-evidence-header.md) for the v5 standard.
+> This doc is `status: partial`. The 3-dispatcher overview, opcode jump table (41 entries, 0x02-0x2A), 29 event-handler registrations, key globals, and subsystem catalog are v5-validated against the current Ghidra import (2026-05-28). **The anti-cheat hash claim carried a v5-validated stamp certifying it as "dead code in MP"; that claim was REVERSED on 2026-07-14 (the hash is LIVE) — a v5 stamp validated the addresses, not the conclusion.** Settings packet wire layout was corrected to bit-pack form (was previously documented as byte-form — material for any decoder). Subsystem catalog ship+0x2BC and ship+0x2D4 slot identities corrected (cross-doc disagreement #4 resolved; subsystem-integrity-hash.md is canonical). This doc is a **hub** — it consolidates summary tables for the protocol family; per-opcode detail lives in the linked companion docs. See [docs/guides/v5-evidence-header.md](../guides/v5-evidence-header.md) for the v5 standard.
 >
 > **Post-validation cascade 2026-05-28**: Slot 1 (+0x2C4) is PowerSubsystem (Reactor) — corrected 2026-05-28 from a transient "HullSubsystem 0x8138" rename in leaf #19 per [`docs/gameplay/power-system.md`](../gameplay/power-system.md) C1. The Named Slot Layout entry below already shows the correct attribution; only the leaf-doc cross-reference was affected. PowerProperty (class ID 0x8138) is the script-facing property type, NOT the subsystem instance class (which is 0x8027 at vtable 0x00892C98).
 >
@@ -150,7 +150,7 @@ See also: [message-trace-vs-packet-trace.md](message-trace-vs-packet-trace.md) f
 | [set-phaser-level-protocol.md](set-phaser-level-protocol.md) | SetPhaserLevel (opcode 0x12): TGCharEvent wire format |
 | [collision-effect-protocol.md](collision-effect-protocol.md) | CollisionEffect (opcode 0x15): contact point compression, handler validation |
 | [stateupdate-subsystem-wire-format.md](stateupdate-subsystem-wire-format.md) | Subsystem health wire format: linked list order, WriteState formats |
-| [subsystem-integrity-hash.md](subsystem-integrity-hash.md) | Subsystem hash (anti-cheat): dead code in MP — **canonical for 12-slot hash table** |
+| [subsystem-integrity-hash.md](subsystem-integrity-hash.md) | Subsystem hash (anti-cheat): **LIVE in MP** — client emits, host validates and kicks — **canonical for 12-slot hash table** |
 | [cf16-precision-analysis.md](cf16-precision-analysis.md) | CF16 precision tables and mod compatibility |
 | [cf16-explosion-encoding.md](cf16-explosion-encoding.md) | CF16 explosion encoding analysis |
 | [delete-player-ui-wire-format.md](delete-player-ui-wire-format.md) | DeletePlayerUI (0x17): TGEvent transport for join/disconnect player list updates |
@@ -309,9 +309,11 @@ Cross-anchored to the engine-family v5-validated globals table (see [decompiled-
 |---------|------|--------------|
 | 0x0097FA00 | UtopiaModule base | engine-family anchor; `get_xrefs_to` confirms |
 | 0x0097FA78 | TGWinsockNetwork ptr (UtopiaModule+0x78) | 5+ READ xrefs from MP/dispatcher code |
-| 0x0097FA88 | IsClient (BYTE) — 0=host, 1=client | engine-family anchor |
-| 0x0097FA89 | IsHost (BYTE) — 1=host, 0=client | engine-family anchor |
-| 0x0097FA8A | IsMultiplayer (BYTE) — gates anti-cheat hash | FUN_005b17f0 `bVar17 = (DAT_0097fa8a == 0)` |
+| 0x0097FA88 | **HasLocalPlayer** (BYTE) — 1 = owns a local player ship (client **or listen host**); 0 = **dedicated server only** *(shipped SWIG name: `IsClient` — a misnomer)* | Selects the flag-0x20 rate-limit threshold in `Ship_WriteStateUpdate` (dedicated: >1 player; listen host: >2) |
+| 0x0097FA89 | **GameLive** (BYTE) — 1 = a live MP game is running; 0 = SP or pre-game *(shipped SWIG name: `IsMultiplayer` — this name is CORRECT for this byte)* | Written 0-then-1 at the tail of `MultiplayerGame_Ctor` (0x0069E590) |
+| 0x0097FA8A | **IsHost** (BYTE) — **1 = host OR single-player; 0 = client** | Gates `"NoMe"`/`"Forward"` group construction + HostEventHandler registration; gates the relay block in 0x0069FDA0; gates hash **emit** (clear) vs hash **validate** (set) |
+
+> ⚠️ **`IsHost` is 1 in single-player.** Any claim of the form "flag clear ⇒ single-player" is backwards on its face. The SP-vs-MP distinction is carried by `DAT_0097FA78` (the TGWinsockNetwork pointer, NULL in SP) — **not** by any of these three bytes. See [flag-label-cascade-sweep.md](../guides/flag-label-cascade-sweep.md).
 | 0x008e5f59 | Settings bit 1 (collisionDamage) | WRITE from FUN_00504c70/d30/0069e590; READ from FUN_006a1b10 (Settings sender) |
 | 0x0097faa2 | Settings bit 2 (friendlyFire) | READ patterns match (set by MP setup, read by Settings sender) |
 | 0x009a09d0 | Clock object ptr (+0x90 = gameTime, +0x54 = frameTime) | multiple READ xrefs match doc claim |
@@ -395,6 +397,26 @@ See [../analysis/subsystem-trace-analysis.md](../analysis/subsystem-trace-analys
 
 > **Full hash order table:** see [subsystem-integrity-hash.md](subsystem-integrity-hash.md) — canonical 12-slot subsystem hash order with vtable installer addresses, sub-offsets from ship+0x27C, and per-slot hash methods (base / weapon / type-specific extras).
 >
-> Anti-cheat hash is **dead code on the multiplayer path** (`FUN_005b17f0` gates on `DAT_0097fa8a == 0` — single-player only). MP path emits `WriteBit(0)` and skips `ComputeSubsystemHash` entirely. The Repair subsystem (+0x2C0) is also not part of the hash.
+> [!CAUTION]
+> **The anti-cheat hash is LIVE in multiplayer.** *(Corrected 2026-07-14. This section previously
+> claimed it was "dead code on the multiplayer path" — that was the **opposite of the truth**, and it
+> was an artifact of the `DAT_0097FA8A` mislabel, not an independent finding.)*
+>
+> - **Client → wire.** `Ship_WriteStateUpdate` (`0x005B17F0`) computes `bVar18 = (DAT_0097FA8A == 0)` —
+>   i.e. **IsHost == 0 ⇒ I am a client**. On every absolute-position update (`flags & 1`), a client
+>   emits `WriteBit(1)` followed by the folded 16-bit `ComputeSubsystemHash` (`FUN_005B5EB0`) result.
+> - **Host → validate.** `Ship_ReadStateUpdate` (`0x005B21C0`) reads that bit and, **if `DAT_0097FA8A != 0`
+>   (I am the host)**, recomputes the hash over its own copy of the ship. On mismatch it posts event
+>   **`0x008000F6`** carrying the offending ship's **NetPlayerID** (`ship+0x2E4`) — the kick path.
+> - The sender gate (`!IsHost`) and the receiver gate (`IsHost`) are **exact complements**. Every client
+>   emits; the host validates — in practice ≥1×/sec/ship.
+>
+> **Consequence for any reimplementation or proxy:** a server whose ship copies do not reproduce the
+> client's subsystem layout byte-for-byte **will kick every player who joins**. This is why our
+> `PatchSubsystemHashCheck` (code cave at `0x005B22B5`) is **load-bearing, not a safety no-op** — the
+> old "dead code" reading certified it as unnecessary for six weeks while it was the only thing keeping
+> players connected.
+>
+> The Repair subsystem (`+0x2C0`) is **not** part of the hash.
 
 (The duplicate 12-row table that previously lived in this doc has been retired in favor of subsystem-integrity-hash.md as the single source of truth. Resolves protocol v5-validation-status §4 disagreement #5.)

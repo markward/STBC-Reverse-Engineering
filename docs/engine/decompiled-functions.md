@@ -109,13 +109,29 @@ supersedes:
 > cleanest validation in the engine family. See [v5-evidence-header.md](../guides/v5-evidence-header.md)
 > for the standard. Pattern note for future authors: this doc's address-first authoring style
 > (lead with hex address, prose follows) correlates with low pre-v5 drift.
+>
+> ### ⚠️ The "zero corrections" verdict above did NOT survive the flag-label cascade sweep (2026-07-14)
+>
+> **Two gates in this doc were inverted** — `FUN_00445D90` (InitMultiplayer) and `FUN_006A0A30`
+> (NewPlayerHandler) both gate on `UtopiaModule+0x8A`, which is **`IsHost`**, not "IsMultiplayer". Both
+> are corrected below.
+>
+> This is worth dwelling on, because it is the whole point of the sweep. The v5 pass that produced the
+> "zero corrections / cleanest in the family" verdict checked the **addresses and the byte comparisons**
+> — which were all correct — and then **trusted the flag names**, which were not. The address-first
+> authoring style praised above is exactly what made the doc *look* rigorous while carrying a reversed
+> conclusion. **Confidence in a conclusion is not evidence for it, and a v5 stamp validates addresses,
+> not semantics.**
 
 ## Initialization Flow
 
 ### FUN_00445d90 - UtopiaModule::InitMultiplayer  `[v5-validated 2026-05-28 — decompile-verified]`
 - __thiscall, this = UtopiaModule (0x0097FA00)
 - param_1 = server addr (0 for host), param_2 = password TGString, param_3 = port
-- When IsMultiplayer(+0x8A) set: overrides param_1=0, param_3=0x5655
+- When **IsHost**(+0x8A) set: overrides param_1=0, param_3=0x5655 — i.e. **a host has no remote server
+  address to dial and binds the well-known port 22101**. *(Cascade fix 2026-07-14: `+0x8A` was labeled
+  `IsMultiplayer`, under which this branch read as "every MP peer zeroes its server address" — nonsense
+  for a client, and nobody noticed. An incoherent gate is a symptom of a mislabel.)*
 - Creates: TGWinsockNetwork(0x34C) -> +0x78, NetFile(0x48) -> +0x80, GameSpy(0xF4) -> +0x7C
 - Subobject construction pattern: `FUN_00717b70(SIZE)` → `FUN_00718010(NAME, 0)` → `ctor(0)` → store at `this+OFFSET`
 - GameSpy creation guarded on successful WSN allocation
@@ -195,7 +211,8 @@ supersedes:
 
 ### FUN_006a0a30 - NewPlayerHandler  `[v5-validated 2026-05-28]`
 - __thiscall, this = MultiplayerGame
-- Guards: WSN != NULL, IsMultiplayer != 0
+- Guards: WSN != NULL, **IsHost != 0** (`0x0097FA8A`) — only the host admits new players. *(Cascade fix
+  2026-07-14: was labeled `IsMultiplayer`. Load-bearing for the dedicated server.)*
 - +0x1F8 == 0 (readyForNewPlayers): creates pending player + timer (deferred)
 - +0x1F8 != 0: assigns slot in 16-slot array (this+0x74, stride 0x18); compared against +0x1FC (maxPlayers)
   - Calls FUN_006a3820(ChecksumManager, peerID) to start checksums

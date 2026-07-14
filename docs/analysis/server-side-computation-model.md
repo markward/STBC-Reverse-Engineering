@@ -6,11 +6,31 @@ Systematic analysis of what the stock BC dedicated server computes locally versu
 merely relays from clients. Derived from decompiled code analysis of all relevant
 handler functions.
 
+> [!CAUTION]
+> ## Flag-label cascade sweep, 2026-07-14 — TWO conclusions in this doc were REVERSED
+>
+> This doc's subject *is* host/client authority, which made it the highest-inversion-risk document in
+> the repo. Both reversals told OpenBC to build the **wrong server**:
+>
+> 1. **§5 Repair — "ALL PEERS compute repair locally" is FALSE.** Repair is **host-only**;
+>    `RepairSubsystem::Update` early-returns on a client. There is no client-side repair prediction.
+> 2. **§4 Power — "the host draws power for all human-controlled ships" is BACKWARDS.** The host
+>    **excludes** remote human-owned ships and draws only for **AI ships** and its own. On a dedicated
+>    server, *no* human-owned ship draws power at all.
+>
+> The power error is the more instructive one, because **it was not purely a flag error**: it was a
+> *field* mislabel (`ship+0x2E4` read as "aiController" when it is **NetPlayerID**) that the flag
+> mislabel made *plausible*. Correct the flag and the field reading collapses on contact.
+>
+> §5 also preserves, verbatim, the original author visibly arguing themselves into the wrong answer
+> (*"wait, that seems wrong…"*). That is worth reading once: under the wrong names, the gate genuinely
+> is incoherent. See [flag-label-cascade-sweep.md](../guides/flag-label-cascade-sweep.md).
+
 **Key Finding**: The stock BC dedicated server runs a FULL game simulation. It is NOT
-a thin relay. Every subsystem (power, shields, repair, physics, weapons, collision)
-ticks on the server. Authority is mixed by path: owner-clients author upstream motion
-and weapon-state input, while downstream subsystem/repair/death/score replication is
-server-broadcast and client-accepted.
+a thin relay. Most subsystems (shields, physics, weapons, collision, **repair**, **battery recharge**)
+tick on the server. Authority is mixed by path: owner-clients author upstream motion, weapon-state
+input, **and their own ship's consumer power draw**, while downstream subsystem/repair/death/score
+replication is server-broadcast and client-accepted.
 
 **2026-02-26 Trace Errata**: See
 [stateupdate-authority-boundary-20260226.md](stateupdate-authority-boundary-20260226.md)
@@ -105,7 +125,8 @@ StopCloak (0x0F), StartWarp (0x10), RepairListPriority (0x11), SetPhaserLevel (0
 and TorpTypeChange (0x1B).
 
 ```
-1. Check DAT_0097fa8a (IsMultiplayer)
+1. Outer gate: DAT_0097fa78 (TGWinsockNetwork) != NULL -- THIS is the real "am I networked" test.
+   Then: if DAT_0097fa8a (**IsHost**) -- the relay block below is HOST-ONLY. Clients never relay.
 2. Serialize the incoming message to a buffer (FUN_006b8530)
 3. Look up the "Forward" group in TGWinsockNetwork+0xF4
 4. If sender is in the "Forward" group:
@@ -144,8 +165,8 @@ weapon fire/stop events, but damage calculation is fully local.
 Same relay pattern as GenericEventForward, PLUS local application:
 
 ```
-1. Check IsMultiplayer
-2. If sender != host: relay to "Forward" group (same remove-add pattern)
+1. Outer gate: TGWinsockNetwork != NULL. Then: if **IsHost** (DAT_0097fa8a) -- HOST-ONLY relay block.
+2. Relay to the "Forward" group (per-message remove-send-re-add of the sender)
 3. Deserialize torpedo creation data from stream
 4. Look up target object by ID (FUN_006f0ee0)
 5. Create torpedo object locally (FUN_0057d110)
@@ -162,8 +183,8 @@ simulates its impact. Torpedo damage is therefore computed independently on each
 Same pattern:
 
 ```
-1. Check IsMultiplayer
-2. If sender != host: relay to "Forward" group
+1. Outer gate: TGWinsockNetwork != NULL. Then: if **IsHost** (DAT_0097fa8a) -- HOST-ONLY relay block.
+2. Relay to the "Forward" group
 3. Deserialize beam hit data
 4. Look up target object by ID (FUN_006f0ee0)
 5. Apply beam effect locally (FUN_005762b0)
@@ -306,33 +327,59 @@ On the dedicated server (IsHost=1, IsMultiplayer=1), battery recharge RUNS.
 
 ### PoweredSubsystem Draw (FUN_00563a70)
 
-The per-consumer power draw function has authority gating:
+> [!CAUTION]
+> **REVERSED 2026-07-14 (flag-label cascade). This section previously concluded the exact opposite.**
+> It claimed *"the host draws power for all human-controlled ships; only AI-controlled remote ships are
+> excluded."* **The host excludes remote human-owned ships and draws only for AI ships and its own.**
+>
+> Two compounding errors, and the second is the more interesting one:
+> 1. `DAT_0097FA89` was read as `IsHost`. It is **GameLive**. (`IsHost` is `0x0097FA8A`.)
+> 2. `ship+0x2E4` was read as an **`aiController`** pointer. It is **NetPlayerID** — proven by
+>    `swig_ShipClass_SetNetPlayerID` @ `0x0060B840`, which writes `*(this + 0x2E4)`, and by
+>    `GetShipFromPlayerID` @ `0x006A1AA0`, which matches ships on it.
+>
+> **The field error was *caused* by the flag error.** If you believe the flag says "host", then
+> *"the host excludes ships where X ≠ 0"* reads naturally as *"the host excludes AI ships"* — and
+> `aiController` becomes a comfortable guess for X. Correct the flag and the reading collapses
+> immediately: `X != 0` means **"this ship has a network owner"**, so the host is excluding the ships
+> that *other players* are authoritative for. **Wherever a doc reasons `flag → therefore this field
+> means F`, the field identity is downstream of the flag and must be re-derived too.**
+
+The per-consumer power draw function has authority gating (`FUN_00563A70`, and its twins
+`0x00563BB0` / `0x00563CB0`):
 
 ```c
-if (DAT_0097fa89 != 0) {     // IsHost != 0
-    playerShip = GetPlayerShip();
-    parentShip = this->parentShip;  // +0x40
-    if (!IsMultiplayer) {
-        // SP: only own ship draws power
-        canDraw = (parentShip == playerShip);
-        canChargeBattery = false;
-    } else if (parentShip != playerShip && parentShip->aiController != 0) {
-        // MP: remote ships with AI don't draw from local sim
-        canDraw = false;
+bool canDraw = true, canChargeBattery = true;
+if (DAT_0097fa89 != 0) {                    // GameLive: a live MP game is running
+    playerShip = GetPlayerShip();           // 0x004069B0 — NULL on a dedicated server
+    parentShip = this->parentShip;          // +0x40
+    if (DAT_0097fa8a == 0) {                // IsHost == 0  ->  CLIENT
+        canDraw          = (parentShip == playerShip);   // client draws ONLY its own ship
+        canChargeBattery = false;                        // client NEVER charges a battery
+    } else if (parentShip != playerShip && parentShip->NetPlayerID != 0) {   // +0x2E4
+        canDraw = false;                    // HOST: skip ships owned by a network player
     }
 }
 ```
 
-In multiplayer, the host draws power for:
-- Its own ship (always)
-- All player ships that don't have AI controllers (i.e., all human-controlled ships)
+So in a live multiplayer game:
 
-Only AI-controlled remote ships are excluded (they manage their own power). Since
-human-controlled ships are the majority in MP, the host computes power for them.
+- **A client** draws power for **its own ship only**, and never charges a battery.
+- **A listen host** draws power for **its own ship and every AI ship** (`NetPlayerID == 0`), and
+  **explicitly skips every remote human-owned ship** — each owning client draws its own.
+- **A dedicated server** has `GetPlayerShip() == NULL`, so `parentShip != playerShip` is true for
+  everything. **No human-owned ship draws power on the server at all** — only AI ships do.
 
-**Authority Model**: SERVER COMPUTES power generation, battery recharge, and power
-distribution for all human-controlled ships. Results are broadcast via StateUpdate
-flag 0x20 (subsystem health includes battery levels in PowerSubsystem::WriteState).
+**Authority Model — SPLIT, not server-authoritative:**
+- **Consumer power draw for a player ship is computed by that ship's OWNING CLIENT.** The stock host
+  does not simulate it.
+- **Battery recharge** is the opposite: it *is* host-only (`FUN_005638D0`, gated
+  `(!GameLive) || IsHost` — a client never recharges). See §4 above.
+- Battery levels reach clients via StateUpdate flag `0x20` (`PowerSubsystem::WriteState`), which only
+  the host ever emits.
+
+**Implication for OpenBC**: do **not** build a server that simulates consumer power draw for player
+ships — stock doesn't, and doing so will fight the owning client's authoritative slider state.
 
 ---
 
@@ -344,66 +391,69 @@ flag 0x20 (subsystem health includes battery levels in PowerSubsystem::WriteStat
 
 The repair tick has an explicit host-only gate (from docs/gameplay/repair-system.md):
 
+> [!CAUTION]
+> **REVERSED 2026-07-14 (flag-label cascade). Repair is HOST-ONLY. Clients do not run the repair tick at all.**
+>
+> This section used to conclude *"ALL PEERS compute repair locally"* — and it is worth preserving *how*
+> it got there, because it is the clearest illustration in the repo of what a mislabeled global does to
+> an author. The original text visibly flounders (*"wait, that seems wrong. Let me re-read."* …
+> *"**Wait** — this means both the client AND standalone run repair."*) and then reasons its way to the
+> wrong answer. **The author was not being careless — under the wrong flag names the logic genuinely is
+> incoherent.** They were staring at a contradiction that only existed because `0x0097FA89` was labeled
+> `IsHost` (it is **GameLive**) and `0x0097FA8A` was labeled `IsMultiplayer` (it is **IsHost**).
+>
+> When a decompiled gate refuses to make sense no matter how you squint, **suspect the label before you
+> suspect the code.**
+
+`RepairSubsystem::Update` (`0x005652A0`) has no Ghidra function body and is absent from
+`reference/decompiled/`. Recovered by raw disassembly of the PE:
+
+```asm
+0x5652b0  mov al, byte ptr [ebx + 0x9c]   ; isOn
+0x5652b8  je  0x565510                    ; not powered -> return
+0x5652be  mov al, byte ptr [0x0097fa89]   ; GameLive
+0x5652c6  test al, al
+0x5652c8  je  0x5652df                    ; GameLive == 0  -> DO REPAIR (single-player / pre-game)
+0x5652ca  cmp al, 1
+0x5652cc  jne 0x5654f0                    ; -> return
+0x5652d2  mov al, byte ptr [0x0097fa8a]   ; IsHost
+0x5652d7  test al, al
+0x5652d9  je  0x5654f0                    ; IsHost == 0 (CLIENT) -> RETURN. NO REPAIR.
+0x5652df  <do_repair>
+```
+
+In C, the gate is the binary's canonical authority idiom:
+
 ```c
-void RepairSubsystem_Update(RepairSubsystem* this, float deltaTime) {
-    PoweredSubsystem_Update(this, deltaTime);  // power draw
-
-    if (!this->isOn)  // +0x9C
-        return;
-
-    // HOST-ONLY GATE
-    byte isHost = g_IsHost;      // 0x97FA89
-    if (isHost == 0)
-        goto do_repair;          // standalone mode: always repair
-    if (isHost != 1 || !g_IsMultiplayer)  // 0x97FA8A
-        return;                  // client in MP: DO NOT repair
-
-do_repair:
-    // Compute repair amount = MaxRepairPoints * conditionPct * deltaTime
-    // Walk queue, apply repair to first N subsystems (N = NumRepairTeams)
-    // Fire ET_REPAIR_COMPLETED (0x800074) or ET_REPAIR_CANNOT_BE_COMPLETED (0x800075)
-    ...
-}
+if (DAT_0097fa89 != 0 && DAT_0097fa8a == 0)   // live MP game AND I am a client
+    return;                                    // CLIENTS DO NOT REPAIR
+// equivalently: repair runs iff (GameLive == 0) || (IsHost != 0)  -- "I am authoritative"
 ```
 
-The gate logic: repair runs when `IsHost==0` (standalone) or when `IsHost==1 AND
-IsMultiplayer==1` (host in MP). On clients in MP (`IsHost==0, IsMultiplayer==1`),
-the gate falls through to `do_repair` -- **wait, that seems wrong**. Let me re-read.
+`0x5654F0` is **past every `ShipSubsystem::Repair` call and past all three event-post sites**
+(`0x005653A4`, `0x00565447`, `0x005654E0`). A client therefore performs **no repair** and posts
+**no repair events**.
 
-Actually: `isHost == 0` means IsHost byte is 0. In standalone, IsHost=0. In MP client,
-IsHost=0. In MP host, IsHost=1. The pseudocode from docs says:
+| Configuration | GameLive | IsHost | Runs repair? |
+|---|---|---|---|
+| Single-player / pre-game | 0 | 1 | **Yes** (first branch) |
+| Listen host | 1 | 1 | **Yes** |
+| Dedicated server | 1 | 1 | **Yes** |
+| **MP client** | 1 | **0** | **NO — early return** |
 
-```
-if isHost == 0: goto do_repair   (standalone AND MP client both have IsHost=0)
-if isHost != 1: return           (won't reach -- isHost is 0 or 1)
-if !IsMultiplayer: return        (SP with IsHost=1 -- impossible normally)
-```
+The same `(GameLive == 0) || (IsHost != 0)` idiom gates battery recharge (`0x005638D0`),
+`SetInvincible`/`SetHurtable` (`0x005AE090`/`0x005AE0D0`), and collision-damage application
+(`0x005AFAD0`). It looks redundant until you know **single-player sets `IsHost = 1`** — then it reads
+plainly as *"I am the authoritative simulator."*
 
-**Wait** -- this means both the client AND standalone run repair. But the doc says
-"Host/multiplayer gate: only process repairs on standalone or host." Let me re-read
-the actual binary logic more carefully.
+Clients learn repair state **exclusively from the wire**: the host's `HostEventHandler` (registered
+only when `IsHost != 0`) broadcasts `ET_REPAIR_COMPLETED` (0x800074),
+`ET_REPAIR_CANNOT_BE_COMPLETED` (0x800075) and `ET_ADD_TO_REPAIR_LIST` (0x8000DF) as PythonEvent
+(`0x06`) messages, and authoritative subsystem health arrives via StateUpdate flag `0x20`.
 
-The issue is that in MP: host has IsHost=1, IsMultiplayer=1. Client has IsHost=0,
-IsMultiplayer=1. Standalone has IsHost=0, IsMultiplayer=0.
-
-With the code as written:
-- Standalone (IsHost=0): falls through to do_repair -- REPAIRS
-- MP Client (IsHost=0): falls through to do_repair -- REPAIRS
-- MP Host (IsHost=1, IsMultiplayer=1): passes both checks -- REPAIRS
-
-So ALL peers repair. This makes sense: each peer simulates its own repair locally,
-and the server's StateUpdate corrects any drift. The server IS authoritative because
-it generates StateUpdates with the health values, but clients also simulate repair
-to provide responsive feedback.
-
-**However**, the repair events (ET_REPAIR_COMPLETED, ET_REPAIR_CANNOT_BE_COMPLETED,
-ET_ADD_TO_REPAIR_LIST) are forwarded via the HostEventHandler as PythonEvent (0x06)
-messages. These events are what update the Engineering repair panel on clients. The
-server generates these events from its simulation and broadcasts them.
-
-**Authority Model**: ALL PEERS compute repair locally. SERVER broadcasts the
-authoritative subsystem health via StateUpdate. SERVER generates repair completion
-events that sync repair queue state across clients.
+**Authority Model**: **SERVER ONLY.** Repair is *not* dual-authority and there is **no client-side
+repair prediction**. An OpenBC client must not run a repair simulation — running one locally and
+merely suppressing the network emit would produce client state that silently diverges from the host's.
 
 ---
 
@@ -565,8 +615,8 @@ but does not independently detect collisions for collision damage purposes.
 | **Collision Damage** | YES (validates + recomputes through damage pipeline) | YES (opcode 0x15 relay implicit) | SERVER validates, recomputes damage distribution |
 | **Weapon Damage** | NO (each peer computes independently) | YES (fire/stop events relayed via "Forward" group) | EACH PEER independently |
 | **StateUpdate** | YES (host integrates owner input + server sim state) | YES (host -> all clients) | HYBRID: owner-authored upstream input, server-shaped downstream broadcast |
-| **Power System** | YES (host sim + replication), but client slider input is upstream-authored | Via StateUpdate + event relay paths | HYBRID: client-authored slider intent, server-broadcast downstream state |
-| **Repair System** | YES (all peers run repair tick) | Via StateUpdate + PythonEvent 0x06 | SERVER (authoritative health + repair events) |
+| **Power System** | **SPLIT.** Batteries: **host-only** (a client never recharges). Consumer draw for a **player ship: NO** — computed by that ship's **owning client**; the host draws only for **AI ships** and its own. On a dedicated server, *no* human-owned ship draws power. | Via StateUpdate `0x20` | **SPLIT**: owning client draws its own ship; host owns batteries + AI ships |
+| **Repair System** | **YES — HOST-ONLY. Clients do not run the repair tick at all** (`RepairSubsystem::Update` early-returns when `GameLive && !IsHost`). | Via StateUpdate `0x20` + PythonEvent `0x06` | **SERVER ONLY** — no client-side repair prediction |
 | **Shield Recharge** | YES (all peers run shield recharge) | Via StateUpdate (overall health only) | DUAL (server: overall; each peer: per-facing) |
 | **PythonEvent Generation** | YES (repair events, death events from server sim) | YES (opcode 0x06 to "NoMe") | SERVER generates |
 | **Ship Physics** | NO (trusts client StateUpdates) | YES (position data relayed) | CLIENT (own ship), relayed by server |
@@ -577,7 +627,10 @@ but does not independently detect collisions for collision damage purposes.
 
 ### Must Compute (Server-Side)
 
-1. **Full subsystem simulation**: Power, repair, shields, weapons all tick on server
+1. **Full subsystem simulation — with two corrections (2026-07-14):** repair and battery recharge tick
+   on the server and **only** on the server (clients early-return). But **consumer power draw for a
+   player ship does NOT tick on the stock server** — the owning client computes it. Do not simulate it
+   server-side; you will fight the owner's authoritative slider state.
 2. **Collision damage validation**: Proximity check + full damage pipeline recomputation
 3. **StateUpdate generation**: Round-robin subsystem health, position relay, dirty flags
 4. **Repair event generation**: ET_REPAIR_COMPLETED, ET_REPAIR_CANNOT_BE_COMPLETED,
@@ -594,7 +647,7 @@ but does not independently detect collisions for collision damage purposes.
 ### Dual-Authority (Both Compute)
 
 1. **Shield recharge**: Both compute; server corrects via StateUpdate (overall only)
-2. **Repair progress**: Both compute; server generates authoritative events
+2. ~~**Repair progress**: Both compute~~ — **RETRACTED 2026-07-14. Repair is host-only; there is no dual authority here.** Moved to *Must Compute (Server-Side)* below.
 3. **Power draw**: Both compute; server corrects via StateUpdate battery levels
 
 ### Key Architectural Insight

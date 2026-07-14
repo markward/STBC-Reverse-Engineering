@@ -4,204 +4,179 @@
 title: Bridge Commander Collision Detection System
 type: reference + explanation
 audience: re-engineer
-validated: 2026-05-28
-methodology: FUNCTION_DOC_WORKFLOW_V5
+validated: 2026-07-13
+methodology: FUNCTION_DOC_WORKFLOW_V5 + decompile-corpus audit
 binary:
   name: stbc.exe
   size: 6182400
   base: 0x00400000
 status: partial
+corpus_caveat: |
+  This doc was re-audited against reference/decompiled/ (19 files, 18,494 promoted
+  function bodies). That corpus references 4,170 distinct &LAB_ code blocks that Ghidra
+  never promoted to functions — their bodies are ABSENT from the dump. Virtual methods and
+  event handlers are reached only through vtables/function pointers, so they show ZERO
+  textual callers even when they unquestionably run. Consequently: a grep miss in this
+  corpus proves NOTHING. Every negative claim below is phrased as "absent from the dump",
+  never "does not exist". See "Corpus Limits" at the end.
 evidence:
-  - claim: "ProximityManager constructor at 0x005A7420 installs vtable PTR_LAB_008942d4; struct is 0x64 bytes; one ProximityManager per game Set (accessible via Set+0xF4 / GetProximityManager())"
-    address: 0x005A7420
-    function: ProximityManager_Ctor
+  - claim: "SimulationTick (FUN_0040FFB0) runs TWO independent, unconnected collision passes — the ProximityManager physics pipeline and a separate per-Ship bounding-sphere proximity-query pipeline. They do not feed each other."
+    address: 0x0040FFB0
+    function: SimulationTick
     confidence: high
-    note: "Ctor pattern confirmed (writes vtable at this+0)."
-  - claim: "ProximityManager vtable at 0x008942D4 (first slot 0x005A9A20)"
-    address: 0x008942D4
-    function: ProximityManager_vtable
-    confidence: high
-    note: "Byte-confirmed."
-  - claim: "ObjectClass::CheckCollision at 0x005671D0 implements the hierarchical bounding-sphere test (Tier 2). 12 callers observed (not 1 as prior doc implied) — see OQ1"
-    address: 0x005671D0
-    function: CheckCollision
-    confidence: high
-    note: "get_function_callers returns 12 entries including FUN_005856d0, recursion, FUN_00489910, FUN_004fecf0, FUN_00501510, FUN_00501610 ×2, FUN_00544200, FUN_00538c90, FUN_005930a0."
-  - claim: "ProximityManager::Update at 0x005A83A0 runs per frame; single caller is SimulationTick (FUN_0040FFB0)"
-    address: 0x005A83A0
-    function: ProximityManager_Update
-    confidence: high
-    note: "Single inbound xref from SimulationTick."
-  - claim: "SweepAxis at 0x005A8500 implements bubble-sort incremental update of the sorted endpoint array per axis; uses byte flag at endpoint+0x4 to discriminate min vs max endpoints"
-    address: 0x005A8500
-    function: SweepAxis
-    confidence: high
-    note: "Swap logic reads `*(char*)(iVar9 + 4)` — the is_min/is_max byte flag at endpoint+0x4 (see C2 for corrected endpoint layout)."
-  - claim: "Dispatcher FUN_005A8810 routes a candidate pair via three IsType (vtable+0x8) checks against class IDs 0x8125 (Ship/DamageableObject), 0x8009 (Torpedo), 0x8007 (PhysicsObject)"
+    note: "C1 [HIGH] — replaces the prior doc's '3-tier pipeline' narrative. The ProximityManager never calls FUN_005671D0; there is no sweep-and-prune -> bounding-sphere call edge."
+  - claim: "Broad-phase dispatch direction: ProximityManager_Update (0x005A83A0) -> ProcessAllPairs (0x005A8740) -> DispatchCollisionPair (0x005A8810) -> one of three leaf handlers: 0x005A61C0 (class 0x8125), 0x00579010 (class 0x8009), 0x005A88E0 (class 0x8007)"
     address: 0x005A8810
     function: DispatchCollisionPair
     confidence: high
-    note: "Three sequential `(*(code**)(*ptr + 8))(typeID)` calls in decompile. Pattern Note (see body): the decompile-twin-call artifact means real asm is `check obj_a then obj_b` so 3 type-checks × 2 objects = 6 sequential virtual-call lines in decomp."
-  - claim: "HandleShipShipCollision at 0x005A61C0 reads bounding-sphere radii via vtable+0xE4 (GetModelBound, NiBound at returned ptr+0xC); computes gap = distance - radius_a - radius_b; posts collision when gap < 0.0"
-    address: 0x005A61C0
-    function: HandleShipShipCollision
+    note: "Confirmed by two independent audit passes. FUN_005A88E0 is a LEAF handler, not an outer entry — this settles the contradiction with the pre-audit collision-rate-limiting.md, which had the edge backwards."
+  - claim: "DispatchCollisionPair type-checks are ASYMMETRIC: class 0x8125 is tested on each object independently and the damageable object is normalized into argument 0; class 0x8009 likewise (torpedo-first ordering); class 0x8007 requires BOTH objects to match"
+    address: 0x005A8810
+    function: DispatchCollisionPair
     confidence: high
-    note: "vtable+0xE4 confirmed; comparison is `if (DAT_00888b54 <= gap)` and `DAT_00888b54 = 0.0f` (see C1) — so the test is literally `gap >= 0` (separating) else (gap < 0) PostCollisionEvent."
-  - claim: "HandlePhysicsCollision at 0x005A88E0 uses vtable+0x148 (BeginIntersectionTest) and vtable+0x150 (PerformIntersection, detailed mesh); reads two collision-enabled bytes (host vs client) — see Clar1"
+    note: "C2 — the prior doc's pseudocode showed only a single 0x8125 test and mis-stated the ordering normalization."
+  - claim: "FUN_005A88E0 (physics-object handler) selects its collision-enabled byte using DAT_0097FA89 (GameLive, per CLAUDE.md corrected flag table) — NOT IsHost. It picks DAT_008E5F59 when a live MP game is running, else DAT_008E5F58."
     address: 0x005A88E0
-    function: HandlePhysicsCollision
+    function: PhysicsObject_CollisionHandler
     confidence: high
-    note: "Both 0x008e5f58 (client path) and 0x008e5f59 (host path) read in the same dispatch — Clar1."
-  - claim: "Torpedo_DetectCollision at 0x00579010 invokes vtable+0x140 (BeginIntersection) and vtable+0x144 (RefinementIntersection); refinement loop iterates up to 2 times"
-    address: 0x00579010
-    function: Torpedo_DetectCollision
+    note: "C3 [HIGH] — the prior doc's Clar1 called 0x0097FA89 'IsHost' and framed the two bytes as host-path vs client-path. Both framings are wrong. Corroborated independently by FUN_005AE140, which uses the same byte to choose between an MP local-player test and an SP one."
+  - claim: "When the selected collision-enabled byte is 0, FUN_005A88E0 does NOT disable collisions globally — it exempts PLAYER-CONTROLLED SHIPS only. Non-player physics objects continue to collide normally."
+    address: 0x005A88E0
+    function: PhysicsObject_CollisionHandler
     confidence: high
-    note: "Up-to-2 iteration loop confirmed; vtable+0x50 TriggerDestruction also called on impact."
-  - claim: "CheckSphereIntersection at 0x00567640 calls GetWorldTranslation (vtable+0x94) twice, ComputeDistance (FUN_00410570), and GetCombinedRadius (FUN_00567190); tests `distance < combined_radius`"
+    note: "C3 — matches the SWIG setter's own name, ProximityManager_SetPlayerCollisionsEnabled. Closes the prior doc's OQ2."
+  - claim: "DAT_008E5F58 = local/SP collision-damage preference (written by the SWIG setter at 0x00614990 and by the main-menu UI); DAT_008E5F59 = the effective MP value, seeded by the host from 0x008E5F58 in the MultiplayerGame constructor (gated on DAT_0097FA8A, the real IsHost), written by the opcode 0x16 handler, and shipped to clients in the Settings packet (opcode 0x00)"
+    address: 0x008E5F59
+    function: shared
+    confidence: high
+    note: "Closes OQ2. The gate means 'in a live MP game use the network-authoritative value, otherwise the local one' — not 'host path vs client path'."
+  - claim: "FUN_005AB670 = CastToShip, using class ID 0x8008 (NOT 0x8125). FUN_005AE140 = Ship::IsPlayerControlled — in a live game it tests ship+0x2E4; in SP it compares against the local player ship."
+    address: 0x005AB670
+    function: CastToShip
+    confidence: high
+  - claim: "FUN_00567640 (sphere test) return polarity: the geometric test is 'combined_radius < distance' => sphere does NOT reach => descend into children. Fall-through returns 1 = INTERSECTING."
     address: 0x00567640
     function: CheckSphereIntersection
     confidence: high
-    note: "All four call sites confirmed in decompile."
-  - claim: "GetCombinedRadius at 0x00567190 returns NiNode+0x4C (NiBound radius at NiBound+0xC since NiBound starts at NiNode+0x40) × this+0x98 (scale) × this+0x34 (radiusMult); returns DAT_00888b54 = 0.0f when dead/disabled (zero collision radius means broad-phase always rejects this object's sphere)"
-    address: 0x00567190
-    function: GetCombinedRadius
-    confidence: high
-    note: "Dead-object path confirmed (also see C1 — DAT_00888b54 was misdocumented as 'large sentinel' but is actually 0.0f; zero-radius semantic still works: bounding-sphere test `radius < distance` is always true for radius=0)."
-  - claim: "CollisionFlagsCompatible at 0x005A7890 implements bitmask test: ((b>>1) & a & 0x2A) | ((a>>1) & b & 0x2A); 0x2A = 0b00101010 = mask for 'collides WITH type X' bits (bits 1,3,5)"
-    address: 0x005A7890
-    function: CollisionFlagsCompatible
-    confidence: high
-    note: "Bit pattern confirmed; flag byte lives at object+0x3C; Python accessor ObjectClass_GetCollisionFlags reads this byte."
-  - claim: "ProximityManager_AddObject at 0x005A7640 computes AABB via FUN_00436130 then inserts 6 endpoints (min/max × 3 axes) into per-axis sorted arrays via FUN_005A8CC0 (binary-search insert)"
-    address: 0x005A7640
-    function: ProximityManager_AddObject
-    confidence: high
-  - claim: "ProcessAllPairs at 0x005A8740 walks the circular doubly-linked list of collision pairs at ProximityManager+0xC; dispatches each pair via FUN_005A8810"
-    address: 0x005A8740
-    function: ProcessAllPairs
-    confidence: high
-  - claim: "DoDamage_CollisionContacts at 0x005952D0 computes per-contact damage = clamp(((force / mass) / num_contacts) × 0.1 + 0.1, 0, 0.5) × 6000.0 max; calls DoDamage per contact"
-    address: 0x005952D0
-    function: DoDamage_CollisionContacts
-    confidence: high
-    note: "Cross-anchored from gameplay foundation #1 (damage-system.md). All 5 constants byte-confirmed (DAT_00893F28=0.1f, DAT_0088BF28=0.1f, DAT_008887A8=0.5f, DAT_00888860=1.0f, 6000.0f=0x45BB8000 inline)."
-  - claim: "BuildCollisionPairsForSets at 0x005856D0 enumerates per-Set object lists at +0x2B4/+0x2B8/+0x2BC/+0x2D4 (4 set fields), feeds candidates into CheckCollision"
-    address: 0x005856D0
-    function: BuildCollisionPairsForSets
-    confidence: high
-  - claim: "ComputeDistance at 0x00410570 returns sqrt((bx-ax)^2 + (by-ay)^2 + (bz-az)^2) plus per-modifier adjustments looped at set+0xF8 (count) / set+0xFC (array)"
-    address: 0x00410570
-    function: ComputeDistance
-    confidence: high
-  - claim: "GetAABB at 0x00436130 fetches object AABB via vtable+0xE8 then UNIONS (expands) the result with the custom-bounds box at this+0x40..+0x54 if this+0x3D flag is set — see C3 (prior doc said 'clamp', actual operation is union/expand)"
-    address: 0x00436130
-    function: GetAABB
-    confidence: high
-    note: "Math is `min(out_min, custom_min)` / `max(out_max, custom_max)` — that EXPANDS the AABB to include the custom box, it does not clamp it. The pseudocode was correct; only the inline comment word 'clamp' is wrong (C3)."
-  - claim: "PostCollisionEvent at 0x005A63A0 allocates a 0x30-byte TGObjPtrEvent (SWIG class string at 0x008D8594 = 'TGObjPtrEvent', _p_TGObjPtrEvent at 0x008D85A4)"
-    address: 0x005A63A0
-    function: PostCollisionEvent
-    confidence: high
-    note: "Cross-anchored from protocol leaf #13 (tgobjptrevent-class.md). The 'CollisionEvent' name applies to TWO distinct things in this doc — see Clar2."
-  - claim: "Sweep-and-prune endpoint layout (CORRECTED): { float value @+0, byte is_min_flag @+4, padding @+5..+7, int object_index @+8 } — 12 bytes total. No 'next_ptr' field; sorted array is contiguous (next entry at +0xC)"
-    address: 0x005A8500
-    function: SweepAxis
-    confidence: high
-    note: "C2 — prior doc said `{ float value, int next_ptr, int object_index }`. Real layout has byte flag at +0x4 (consumed by `*(char*)(iVar9 + 4)` in SweepAxis). FUN_005A8CC0 binary-search insert confirms same layout."
-  - claim: "DAT_00888B54 = 0.0f (NOT 'large float sentinel' as prior doc claimed) — used as both the gap >= 0 separating-spheres test (HandleShipShipCollision) and zero-radius return for dead objects (GetCombinedRadius)"
-    address: 0x00888B54
-    function: shared
-    confidence: high
-    note: "C1 [HIGH] — byte-read at 0x00888b54 = 00 00 00 00. Doc's narrative text ('if gap < 0 spheres overlap') was correct; only the Global Variables table row labelling it a 'large float sentinel' was wrong."
-  - claim: "DAT_008942DC = 1.0e-7f (~near-zero velocity threshold squared; HandlePhysicsCollision rest-check)"
-    address: 0x008942DC
-    function: HandlePhysicsCollision
-    confidence: high
-    note: "Byte-confirmed: 0x33D6BF95 = 1.0e-7f."
-  - claim: "DAT_0089054C = 1.2f (per-object collision cooldown timer threshold at object+0x98; in CheckCollision)"
-    address: 0x0089054C
+    note: "C4 [HIGH] — the prior doc's pseudocode had this inverted (`if (distance < combined_radius) return false`)."
+  - claim: "Collision-data node field at +0x98 is a float RADIUS MULTIPLIER (the same value GetCombinedRadius multiplies by) — it is NOT a cooldown timer. The 1.2f constant compared against it is a multiplier threshold, not a time."
+    address: 0x005671D0
     function: CheckCollision
     confidence: high
-    note: "Byte-confirmed: 0x3F99999A = 1.2f. Separate mechanism from CLAUDE.md 'collision rate limiting (ship+0xEC)'."
-  - claim: "DAT_00893F28 = 0.1f (DoDamage_CollisionContacts damage scale factor)"
-    address: 0x00893F28
-    function: DoDamage_CollisionContacts
+    note: "C5 [HIGH] — the prior doc called +0x98 a 'collision cooldown timer' and built an incoherent pseudocode step around it. Nothing in these functions accumulates a time delta into +0x98."
+  - claim: "The ECX class in FUN_005671D0 / FUN_00567640 / FUN_00567190 is a COLLISION-DATA NODE (reached via ship+0x2C8), not ObjectClass. Layout: +0x18 NiNode, +0x34 radiusMult, +0x40 owner object, +0x98 multiplier, +0x9C enabled byte, +0xAC child count, +0xB0/+0xB4/+0xB8 child list head/tail/freelist"
+    address: 0x005671D0
+    function: CheckCollision
     confidence: high
-    note: "Byte-confirmed: 0x3DCCCCCD = 0.1f. Cross-anchored from gameplay foundation #1."
-  - claim: "DAT_0088BF28 = 0.1f (DoDamage_CollisionContacts damage base offset)"
-    address: 0x0088BF28
-    function: DoDamage_CollisionContacts
+    note: "C6 — the prior doc attributed these offsets to ObjectClass and mislabeled +0x34 as an 'IsDead' check (the dead test is a call to FUN_0056C350)."
+  - claim: "FUN_005856D0 is a PER-SHIP weapon-object proximity sweep, not 'BuildCollisionPairsForSets'. The four offsets it enumerates (+0x2B4/+0x2B8/+0x2BC/+0x2D4) are Ship weapon-system pointers (torpedo/phaser/pulse/tractor), not Set object lists."
+    address: 0x005856D0
+    function: Ship_WeaponObjectProximitySweep
     confidence: high
-    note: "Byte-confirmed: 0x3DCCCCCD = 0.1f. Cross-anchored from gameplay foundation #1."
-  - claim: "DAT_008887A8 = 0.5f (DoDamage_CollisionContacts per-contact damage clamp)"
-    address: 0x008887A8
-    function: DoDamage_CollisionContacts
-    confidence: high
-    note: "Byte-confirmed: 0x3F000000 = 0.5f. Cross-anchored from gameplay foundation #1."
-  - claim: "DAT_00888860 = 1.0f (normalization constant used in contact-point local-coordinate transform)"
-    address: 0x00888860
-    function: DoDamage_CollisionContacts
-    confidence: high
-    note: "Byte-confirmed: 0x3F800000 = 1.0f."
-  - claim: "max_damage = 6000.0f passed as inline immediate 0x45BB8000 to DoDamage from DoDamage_CollisionContacts"
-    address: 0x005952D0
-    function: DoDamage_CollisionContacts
-    confidence: high
-    note: "Cross-anchored from gameplay foundation #1 — same call site `FUN_00594020(&local_30, param_2, 0x45bb8000)`."
-  - claim: "DAT_008E5F58 = collision-enabled byte (CLIENT path); read in HandlePhysicsCollision when DAT_0097FA89 (IsHost) == 0"
-    address: 0x008E5F58
-    function: HandlePhysicsCollision
-    confidence: high
-    note: "Clar1 — only the client-path byte was documented previously. Set via Python SWIG `ProximityManager_SetPlayerCollisionsEnabled` (SWIG class string at 0x00920074)."
-  - claim: "DAT_008E5F59 = collision-enabled byte (HOST path); read in HandlePhysicsCollision when DAT_0097FA89 (IsHost) != 0; same byte as 'Settings byte 1' in opcode 0x00 (network-synced game-rule)"
-    address: 0x008E5F59
-    function: HandlePhysicsCollision
-    confidence: high
-    note: "Clar1 — newly documented this pass. `cVar2 = DAT_008e5f59; if (DAT_0097fa89 == 0) cVar2 = DAT_008e5f58; if (cVar2 == 0) skip;`. The host-path byte is what gets sent in Settings packet (per CLAUDE.md 'Settings byte 1')."
-  - claim: ".bss collision-pair storage: 0x0098D328 collisionPairCount, 0x0098D32C list head, 0x0098D330 list tail, 0x0098D334 free pool, 0x0098D338 chunk list, 0x0098D33C pool size (init 2)"
+    note: "C7 [HIGH] — invalidates the prior doc's '4 set fields' claim and its name for this function."
+  - claim: "The .bss block at 0x0098D328-0x0098D33C is a PER-CALL SCRATCH POOL for FUN_005856D0, not a persistent collision-pair set. FUN_005856D0 frees the chunk list and zeroes all six globals at the top of every call. Node size 12 bytes; 0x0098D33C = chunk size (init 2)."
     address: 0x0098D328
     function: shared
     confidence: high
-    note: "All six addresses byte-confirmed (0 in image since .bss)."
-  - claim: "SWIG class string 'CollisionEvent' at 0x008E584C (88-byte physics struct, owns contact list, fed to DoDamage_CollisionContacts) — distinct from the 'CollisionEvent' wire-event posted via TGObjPtrEvent (see Clar2)"
-    address: 0x008E584C
-    function: shared
+    note: "C8 [MED] — the prior doc presented these as the engine's persistent collision-pair storage."
+  - claim: "Sweep-and-prune endpoint entry is 12 bytes { float value @+0, byte is_min @+4, pad, int object_index @+8 } — but the FLAG POLARITY is is_min = 1 on the MIN endpoint and 0 on the MAX endpoint"
+    address: 0x005A8500
+    function: SweepAxis
     confidence: high
-    note: "Clar2 — disambiguates two entities sharing the name."
-  - claim: "SWIG class string 'ProximityManager' at 0x00912A18 (exposes AddObject, RemoveObject, Update)"
-    address: 0x00912A18
-    function: shared
+    note: "C9 [MED] — the prior doc's C2 correction got the struct right but stated the polarity backwards ('0 = start/min, nonzero = end/max')."
+  - claim: "ProximityManager is 0x64 bytes (NiAlloc(100)). PM+0x04 = back-pointer to the owning Set. PM+0x58 = object-table CAPACITY (grown by +0x20), not an 'overlap tracker'."
+    address: 0x005A7420
+    function: ProximityManager_Ctor
     confidence: high
-  - claim: "SWIG class string 'ProximityManager_SetPlayerCollisionsEnabled' at 0x00920074 (Python entry point to toggle DAT_008E5F58/0x59)"
-    address: 0x00920074
-    function: shared
+    note: "C10 [LOW] — corrects two rows of the prior layout table."
+  - claim: "ProximityManager object-table entry (PM+0x54, stride 0x1C, 7 dwords): { object*, xmin_idx, xmax_idx, ymin_idx, ymax_idx, zmin_idx, zmax_idx }"
+    address: 0x005A7640
+    function: ProximityManager_AddObject
     confidence: high
-    note: "Clar1 cross-link — see OQ2 for the open question on which byte this actually writes."
-  - claim: "Class IDs verified by use: 0x8125 (Ship/DamageableObject), 0x8009 (Torpedo), 0x8007 (PhysicsObject), 0x800E (ExclusionList event), 0x00008124 (CollisionEvent class wire-side per protocol leaf #15)"
-    address: 0x005A8810
-    function: DispatchCollisionPair
+    note: "New — absent from the prior doc."
+  - claim: "Per-axis sort struct is 0x14 bytes at PM+0x14/+0x28/+0x3C: { axis_index, endpoint_array, count, capacity, owner_pm }. The ctor writes axis indices 0/1/2 and back-pointers via an array-construct helper."
+    address: 0x005A7420
+    function: ProximityManager_Ctor
     confidence: high
-    note: "Dispatcher decomp + cross-anchor from collision-effect-protocol.md (leaf #15)."
-  - claim: "Event codes verified by use: 0x00800050 ET_OBJECT_COLLISION, 0x008000FC ET_HOST_OBJECT_COLLISION, 0x00800053 ET_COLLISION_BROADCAST, 0x0000800E exclusion-list event"
+    note: "New — the prior doc guessed '5 DWORDs each' without field identities."
+  - claim: "Collision-pair node is 16 bytes { next, prev, objA*, objB* } — object POINTERS, not indices into the object table"
+    address: 0x005A8740
+    function: ProcessAllPairs
+    confidence: high
+    note: "New."
+  - claim: "An object is only admitted to the ProximityManager if BIT 0 of its collision-flags byte (object+0x3C) is set — a 'participates in broad phase' flag"
+    address: 0x005A7640
+    function: ProximityManager_AddObject
+    confidence: high
+    note: "New — the prior doc documented the 0x2A 'with' mask (bits 1,3,5) but never mentioned bit 0."
+  - claim: "CollisionFlagsCompatible (0x005A7890) bitmask test ((b>>1) & a & 0x2A) | ((a>>1) & b & 0x2A); flag byte at object+0x3C"
+    address: 0x005A7890
+    function: CollisionFlagsCompatible
+    confidence: high
+    note: "Re-verified unchanged from the prior doc."
+  - claim: "FUN_005946A0 (physics collision eligibility) requires the +0x1A8 flag on both objects AND walks a per-object IGNORE LIST at object+0x194, keyed on the other object's ID at entry+0x04"
+    address: 0x005946A0
+    function: PhysicsCollisionEligible
+    confidence: high
+    note: "New — the ignore list is undocumented in the prior doc."
+  - claim: "FUN_005A63A0 does not hardcode an event type. It reads the event code from object+0x6C, skips entirely when that is 0, writes evt+0x28 = this / evt+0x2C = other, and posts a SECOND event when object+0x74 is non-zero. A sibling (FUN_005A6340) uses object+0x68 with a 0x28-byte event."
     address: 0x005A63A0
     function: PostCollisionEvent
     confidence: high
-    note: "0x00800050 cross-anchored from protocol leaf #15."
-  - claim: "Vtable slot convention (per-class GetWorldTranslation, GetModelBound, etc.): +0x50 TriggerDestruction (torpedo), +0x58 per-frame Update (ship type 0x8125), +0x94 GetWorldTranslation -> Vec3*, +0xE4 GetModelBound -> NiBound* (radius at +0xC), +0xE8 GetBoundingBox(min,max), +0x140 Torpedo BeginIntersection, +0x144 Torpedo RefinementIntersection, +0x148 Physics BeginIntersectionTest, +0x150 Physics PerformIntersection"
-    address: 0x008942D4
-    function: shared
+    note: "C11 [MED] — object+0x68/+0x6C/+0x70/+0x74 form a per-object event-type configuration block. The prior doc's flat 'posts 0x00800050' is an oversimplification."
+  - claim: "FUN_005A61C0 (ship-ship narrow phase) first looks the pair up in a hash table at object+0x9C/+0xA0/+0xA8 and inserts it if absent. The 'separation' branch is real and is gated on that pair-already-registered flag."
+    address: 0x005A61C0
+    function: HandleShipShipCollision
     confidence: high
-    note: "All slots cross-checked against FUN_005A83A0, FUN_005A61C0, FUN_005A88E0, FUN_00579010, FUN_00567640."
-  - claim: "NiBound at NiNode+0x40 with radius at NiBound+0xC (so radius read as NiNode+0x4C); 4 floats: center.xyz then radius"
+    note: "The prior doc guessed at 'was_previously_colliding'; the flag is the hash-table membership test."
+  - claim: "Gap math in FUN_005A61C0: gap = |posA - posB| - radiusA, minus radiusB when object+0x7C is 0. Radii read via vtable+0xE4 (GetModelBound), radius at the returned NiBound+0x0C. Overlap (gap < 0) posts the collision event."
+    address: 0x005A61C0
+    function: HandleShipShipCollision
+    confidence: high
+  - claim: "FUN_00436130 (GetAABB) UNIONS the geometric AABB with the custom-bounds box at object+0x40..+0x54 when the object+0x3D flag is set — it expands, it does not clamp"
+    address: 0x00436130
+    function: GetAABB
+    confidence: high
+    note: "Prior doc's C3 re-verified correct."
+  - claim: "FUN_00410570 (ComputeDistance) = Euclidean distance plus a modifier loop over set+0xF8 (count) / set+0xFC (array). The base distance is held FIXED across the loop; the prior doc's pseudocode mutated it in place each iteration."
+    address: 0x00410570
+    function: ComputeDistance
+    confidence: high
+    note: "C12 [LOW]."
+  - claim: "FUN_00567190 (GetCombinedRadius) = NiNode+0x4C (NiBound radius) x node+0x98 (multiplier) x node+0x34 (radiusMult); returns 0.0f when the object is dead or collision-disabled. Offsets are BYTE offsets; node+0x18 is the NiNode."
     address: 0x00567190
     function: GetCombinedRadius
     confidence: high
-    note: "Per Gamebryo cross-reference — NiNode+0x40 is the NiBound struct. GetCombinedRadius reads `*(float*)(this->niNode + 0x4C)` for the radius."
-  - claim: "Host-side gap < 26.0f threshold (DAT at 0x008955C8) gates server validation of received CollisionEffect (opcode 0x15) — cross-anchored from protocol leaf #15"
-    address: 0x008955C8
-    function: shared
+  - claim: "Torpedo narrow phase (0x00579010): owner-ID check against torpedo+0x128 prevents self-hits; refinement loop runs up to 2 iterations; uses vtable+0x140 / +0x144. The vtable+0x50 destruction call is invoked on the object at torpedo+0x18, NOT on the torpedo itself."
+    address: 0x00579010
+    function: Torpedo_DetectCollision
+    confidence: medium
+    note: "C13 [LOW] — receiver of the +0x50 call re-attributed. The class of the object at torpedo+0x18 was not confirmed; treat the 'TriggerDestruction' name as provisional."
+  - claim: "FUN_005952D0 (DoDamage_CollisionContacts) is COSMETIC. Its clamped 0.1-0.5 value is a damage-VOLUME RADIUS, not a damage amount, and the inline 0x45BB8000 (6000.0f) is the volume STRENGTH constant. It feeds the hull-scarring DamageVolume system, not HP."
+    address: 0x005952D0
+    function: DoDamage_CollisionContacts
     confidence: high
-    note: "Cross-anchored from collision-effect-protocol.md (leaf #15). Server rejects collision events when reported gap >= 26.0f."
+    note: "C14 [HIGH] — the prior doc presented this as THE collision damage formula with the two parameters swapped. Real HP damage runs elsewhere (FUN_005AFAD0). This correction cascades into damage-system.md and collision-shield-interaction.md."
+  - claim: "The REAL collision HP path is FUN_005AFAD0, reached via the ShipClass::HostCollisionEffectHandler thunk at 0x005AFAB0. Damage per contact = (force / mass) / numContacts; if that exceeds 0.01 it is rescaled as damage * 900.0 + 500.0. Each contact calls the subsystem distributor FUN_005AFD70 with search radius 1.5 and source = the other colliding object."
+    address: 0x005AFAD0
+    function: Ship_ApplyCollisionDamage
+    confidence: high
+    note: "C14 — force at collisionInfo+0x40, contact count at +0x38, ship mass at ship+0xD8. Gate: IsHost (0x0097FA8A) OR NOT GameLive (0x0097FA89)."
+  - claim: "Contact points are converted world -> ship-local before damage: subtract the node's world translation (NiAVObject+0x88), inverse-rotate by the world rotation matrix (+0x64), divide by world scale (+0x94). The scale divisor is the NiAVObject world SCALE, not the bounding-sphere radius."
+    address: 0x005AFAD0
+    function: Ship_ApplyCollisionDamage
+    confidence: high
+    note: "C15 [MED] — the prior doc's contact-transform pseudocode divided by the bound radius. That is a real numerical error for any scaled ship."
+  - claim: "Opcode 0x15 (CollisionEffect) host handler applies THREE validation gates, not one: (1) the sender's ship must be one of the two objects named in the event; (2) if the sender's ship is the event SOURCE and the destination is a player-controlled ship, the event is discarded; (3) gap = |posA-posB| - radiusA - radiusB must be < 26.0f. On acceptance the handler rewrites the event type to 0x008000FC (ET_HOST_OBJECT_COLLISION) and reposts it."
+    address: 0x006A2470
+    function: Handler_CollisionEffect_0x15
+    confidence: high
+    note: "Gates (1) and (2) are anti-cheat checks absent from the prior doc. The handler is already symbol-named in the refreshed corpus."
+  - claim: "Constant VALUES confirmed as inline literals: 0.0, 1.0e-7, 1.2, 0.1, 0.5, 1.0, 26.0, and 6000.0 (0x45BB8000). Their DAT_ ADDRESSES cannot be confirmed from the decompiled corpus — Ghidra inlined every float literal and none of the DAT_ symbols appear in the 19 files."
+    address: null
+    function: shared
+    confidence: medium
+    note: "C16 [MED] — the prior doc marked all of these 'byte-confirmed / confidence: high'. The values are right; the address-to-value mapping needs Ghidra or a raw byte read to re-anchor. Downgraded accordingly."
 companions:
   - docs/protocol/collision-effect-protocol.md
   - docs/protocol/tgobjptrevent-class.md
@@ -210,818 +185,620 @@ companions:
   - docs/gameplay/collision-rate-limiting.md
 ---
 
-> [!NOTE]
-> **Among the strongest pre-v5 gameplay docs**. 34 function addresses verified, all class IDs/vtable slots/15 .rdata constants byte-confirmed. 3 detail corrections (C1 HIGH: DAT_00888B54 is 0.0f not "large float sentinel" — narrative was right, only the Global Variables row wrong; C2 MED: sweep-and-prune endpoint struct layout uses byte flag at +0x4 not next-pointer; C3 LOW: FUN_00436130 is union/expand not "clamp") + 2 clarifications (Clar1: dual host/client collision-enabled bytes 0x008E5F58/0x008E5F59; Clar2: two distinct entities share the name "CollisionEvent") + 2 OQs. Cross-anchored against protocol leaf #15 (CollisionEffect) and gameplay foundation #1 (damage-system).
+> [!WARNING]
+> **Re-audited 2026-07-13 against `reference/decompiled/`. Sixteen corrections, five of them HIGH.**
+> The prior version's architecture narrative ("three stacked tiers") described a call edge that
+> does not exist; its physics-gate explanation (Clar1) named the wrong global and the wrong
+> behavior; its collision damage formula had two parameters swapped and pointed at a cosmetic
+> function; and one function (`FUN_005856D0`) was named for something it does not do. The
+> low-level facts — struct offsets, bit math, vtable slots — largely survived.
+>
+> Two open questions from the prior version are now **closed** (OQ1 caller breadth, OQ2 the
+> collision-enabled bytes). One new limitation is now documented: see **Corpus Limits**.
 
-# Collision Detection System - Full Reverse Engineering Analysis
+# Collision Detection System
 
-Complete analysis of the physics-level collision detection algorithm in Star Trek: Bridge
-Commander. This covers how the engine determines two objects have collided, BEFORE any
-damage calculation occurs. The 3-tier architecture (broad-phase sweep-and-prune → hierarchical
-bounding sphere → narrow-phase per-type) survives v5 validation cleanly; see the NOTE above
-for the five localized fixes applied this pass and the per-correction sections (C1–C3 +
-Clar1–Clar2) for the details.
+How Bridge Commander decides that two objects have touched, and what happens in the moment
+after it decides. Damage *application* is the sibling doc
+[collision-shield-interaction.md](collision-shield-interaction.md); the *wire* side is
+[collision-effect-protocol.md](../protocol/collision-effect-protocol.md).
 
-## Architecture Overview                                       [v5-validated 2026-05-28]
+## Architecture: two pipelines, not three tiers          [corrected 2026-07-13 — C1]
 
-Bridge Commander uses a **three-tier collision detection system**:
+The prior version of this doc described a three-tier funnel: sweep-and-prune produces candidate
+pairs, a hierarchical bounding-sphere test filters them, and a per-type narrow phase resolves
+the survivors. That is a tidy story and it is how a textbook would build it. **It is not what
+the binary does.**
 
-1. **Broad Phase**: `ProximityManager` -- 3-axis sweep-and-prune (sort-and-sweep) AABB
-2. **Hierarchical Bounding Sphere**: `ObjectClass::CheckCollision` (FUN_005671d0) -- recursive bounding sphere tests
-3. **Narrow Phase**: Varies by object type -- ship-ship, ship-torpedo, ship-environment
+`SimulationTick` (`FUN_0040FFB0`) runs **two independent passes that never talk to each other**:
 
-The collision system is NOT part of NetImmerse's built-in collision (NiCollisionSwitch exists
-but is only used for toggling). Instead, Bridge Commander implements a completely custom
-collision detection pipeline at the game layer. The tiers correspond to distinct call sites
-(not marketing language) — sweep-and-prune yields candidate pairs, CheckCollision applies the
-bounding-sphere hierarchy, narrow-phase dispatcher routes by RTTI.
+**Pipeline A — the physics collision pipeline.** The `ProximityManager` maintains 3-axis
+sweep-and-prune over object AABBs, produces a live list of overlapping pairs, and dispatches
+each pair to a type-specific handler. This is the pipeline that produces collision events and
+damage.
 
-## System Manager: ProximityManager                            [v5-validated 2026-05-28]
+**Pipeline B — a bounding-sphere proximity query.** A separate per-ship sweep walks the ship's
+weapon-system object lists and runs a recursive bounding-sphere hierarchy test
+(`FUN_005671D0`). It is a *spatial query service*, not a stage of Pipeline A.
 
-**Class**: ProximityManager (custom, not NI)
-**Size**: 0x64 (100 bytes)
+The critical structural fact: **the ProximityManager never calls `FUN_005671D0`.** There is no
+sweep-and-prune → bounding-sphere call edge anywhere in the corpus. The prior doc's "Tier 2"
+described a handoff that does not happen.
+
+This also explains the old doc's puzzling "OQ1" (why does `FUN_005671D0` have 12 callers when
+the call graph shows one?). It has many callers because it is a general-purpose proximity
+query used by UI, AI, and mission code. It was never a stage in the collision funnel. **OQ1 is
+closed.**
+
+```
+SimulationTick (FUN_0040FFB0)
+│
+├── Pipeline A ── physics collision ───────────────────────────────
+│   ProximityManager::Update            0x005A83A0   (per frame)
+│     ├── refresh endpoints per object  0x005A8470
+│     ├── SweepAxis x3                  0x005A8500
+│     └── ProcessAllPairs               0x005A8740
+│           └── DispatchCollisionPair   0x005A8810
+│                 ├── class 0x8125 →    0x005A61C0   ship / damageable
+│                 │                       └── post event  0x005A63A0
+│                 ├── class 0x8009 →    0x00579010   torpedo
+│                 └── class 0x8007 →    0x005A88E0   generic physics object
+│
+└── Pipeline B ── bounding-sphere proximity query ─────────────────
+    per-ship weapon-object sweep        0x005856D0
+      └── CheckCollision (recursive)    0x005671D0
+            ├── sphere test             0x00567640
+            │     ├── GetCombinedRadius 0x00567190
+            │     └── ComputeDistance   0x00410570
+            └── local-player special case  0x00567830
+```
+
+## Pipeline A — Broad Phase: ProximityManager
+
+**Class**: ProximityManager (custom, not NetImmerse)
+**Size**: 0x64 (100 bytes), allocated via `NiAlloc(100)`
 **Vtable**: 0x008942D4
-**Constructor**: FUN_005a7420
-**Collision-enabled bytes**: DAT_008E5F58 (client path) and DAT_008E5F59 (host path) — see Clar1 below
-**SWIG class strings**: "ProximityManager" @ 0x00912A18, "ProximityManager_SetPlayerCollisionsEnabled" @ 0x00920074
+**Constructor**: 0x005A7420
+**Ownership**: one per game `Set`, held at `Set+0xF4`, reachable from script via `GetProximityManager()`
 
-### ProximityManager Layout
+Bridge Commander does not use NetImmerse's built-in collision facilities. `NiCollisionSwitch`
+exists in the class catalog but is only used for toggling. The entire pipeline is game-layer
+code.
 
-```
-Offset  Size  Type         Field                    Notes
-------  ----  ----         -----                    -----
-0x00    4     void**       vtable                   0x008942D4
-0x04    4     int          (unknown)                Init 0
-0x08    1     byte         (flag)
-0x0C    4     void*        collision_pairs_list     Circular doubly-linked list of active pairs
-0x10    4     int          num_collision_pairs      Active pair count
-0x14    20    AxisSort[0]  x_axis_sort              Axis 0 sort structure (5 DWORDs each)
-0x28    20    AxisSort[1]  y_axis_sort              Axis 1 sort structure
-0x3C    20    AxisSort[2]  z_axis_sort              Axis 2 sort structure
-0x50    4     int          object_count             Number of tracked objects
-0x54    4     void*        object_table             Array of object entries (0x1C bytes each)
-0x58    4     void*        overlap_tracker          Tracks axis overlap counts between pairs
-0x5C    4     void*        (reserved)
-0x60    4     void*        (reserved)
-```
+### Layout                                              [corrected — C10]
 
-### ProximityManager Ownership
+| Offset | Size | Field | Notes |
+|--------|------|-------|-------|
+| 0x00 | 4 | vtable | 0x008942D4 |
+| 0x04 | 4 | owner Set | **back-pointer to the owning Set** (was "unknown") |
+| 0x08 | 1 | flag | |
+| 0x0C | 4 | pair list | circular doubly-linked list of active pairs |
+| 0x10 | 4 | pair count | |
+| 0x14 | 0x14 | axis[0] | X-axis sort struct |
+| 0x28 | 0x14 | axis[1] | Y-axis sort struct |
+| 0x3C | 0x14 | axis[2] | Z-axis sort struct |
+| 0x50 | 4 | object count | |
+| 0x54 | 4 | object table | array of 0x1C-byte entries |
+| 0x58 | 4 | object table **capacity** | grown in steps of 0x20 (was "overlap_tracker") |
+| 0x5C | 4 | (reserved) | ctor sub-object hides the offset |
+| 0x60 | 4 | (reserved) | ctor sub-object hides the offset |
 
-- Each game `Set` holds a ProximityManager at Set+0xF4 (accessed via `GetProximityManager()`)
-- Objects are added via `ProximityManager_AddObject` (FUN_005a7640)
-- Updated every frame via `ProximityManager_Update` (FUN_005a83a0)
+**Per-axis sort struct** (0x14 bytes): `{ axis_index, endpoint_array, count, capacity, owner_pm }`.
+The constructor stamps axis indices 0/1/2 and the back-pointers through an array-construct
+helper, which is what confirms the array-of-three layout.
 
-## Tier 1: Broad Phase -- Sweep-and-Prune                      [v5-validated 2026-05-28]
+**Object-table entry** (0x1C bytes, 7 dwords) — new this pass:
+`{ object*, xmin_idx, xmax_idx, ymin_idx, ymax_idx, zmin_idx, zmax_idx }`.
+Each object caches the array slot of each of its six endpoints.
 
-### Overview
+**Collision-pair node** (16 bytes) — new this pass: `{ next, prev, objA*, objB* }`. The pair
+holds object **pointers**, not indices into the object table.
 
-The ProximityManager implements **3-axis sweep-and-prune** (also called sort-and-sweep),
-a well-known broad-phase collision detection algorithm.
+### Admission: the participate bit                      [new]
 
-### How It Works
+`ProximityManager_AddObject` (0x005A7640) admits an object only if **bit 0** of its
+collision-flags byte (`object+0x3C`) is set. The prior doc documented bits 1/3/5 (the `0x2A`
+"collides-with" mask) but never mentioned bit 0, which is the gate on whether the object takes
+part in the broad phase at all.
 
-**Initialization** (FUN_005a7640 - AddObject):
+On admission the manager computes the object's AABB (`FUN_00436130`), then inserts six
+endpoints — min and max on each of three axes — into the sorted per-axis arrays. The insert
+helper (`FUN_005A8CC0`) inserts **two endpoints per call** and is called three times; it grows
+the array by 0x40 when `count + 2` would exceed capacity.
 
-1. Compute AABB for the object: calls `FUN_00436130` (GetBoundingBox, vtable+0xE8)
-2. The AABB produces 6 floats: min(x,y,z), max(x,y,z)
-3. For each of the 3 axes, insert min and max interval endpoints into sorted lists
-4. Each endpoint entry is 12 bytes (CORRECTED layout — see C2 below):
-   `{ float value @+0, byte is_min_flag @+4, padding @+5..+7, int object_index @+8 }`
-5. Insertion uses `FUN_005a8cc0` (binary-search insert) which maintains the sorted order
-
-**Per-Frame Update** (FUN_005a83a0):
-
-1. For each object: recompute AABB (`FUN_005a8470`)
-2. Update endpoint values in the sorted lists
-3. Call `FUN_005a8500` (SweepAxis) for each of the 3 axes (indices 0, 1, 2)
-4. Call `FUN_005a8740` (ProcessCollisionPairs) for all overlapping pairs
-
-### C2 — Endpoint Struct Layout (CORRECTED)
-
-The prior doc claimed `{ float value, int next_ptr, int object_index }` with a "next pointer"
-chain. That is wrong. The real layout consumed by `FUN_005A8500` and `FUN_005A8CC0` is:
+### Endpoint entry — flag polarity corrected            [C9]
 
 ```
-+0x00  float  value
-+0x04  byte   is_min_flag   (0 = start/min endpoint, nonzero = end/max endpoint)
-+0x05  byte[3] padding
-+0x08  int    object_index  (into ProximityManager+0x54 object table)
++0x00   float   value
++0x04   byte    is_min      1 = MIN endpoint, 0 = MAX endpoint
++0x05   byte[3] padding
++0x08   int     object_index    (into the object table at PM+0x54)
 ```
 
-There is no `next_ptr` field. The sorted array is contiguous — the next entry is at +0xC in
-the same array. The flag at +0x4 is what `*(char*)(iVar9 + 4)` reads in the SweepAxis swap
-logic; it discriminates min-endpoint from max-endpoint so the algorithm can detect
-"interval START overlapping END" vs "intervals SEPARATING" during a swap.
+12 bytes, contiguous — the next entry is at +0xC in the same array. There is no next-pointer.
 
-### Sweep-and-Prune Algorithm (FUN_005a8500)
+The prior doc's C2 correction got the struct right but stated the **polarity backwards**
+("0 = start/min endpoint, nonzero = end/max"). It is the other way round. This matters: the
+flag is what lets the sweep decide, when two endpoints swap, whether an interval just *started*
+overlapping another or just *stopped*.
 
-The sweep step uses **bubble-sort-like** incremental update:
+### The sweep
 
-```c
-// Pseudocode for SweepAxis(axis_index)
-axis = &manager->axis_sort[axis_index * 5];
-repeat {
-    swapped = false;
-    for (i = 0; i < axis->count - 1; i++) {
-        if (axis->endpoints[i+1].value < axis->endpoints[i].value) {
-            // Swap the two endpoints
-            SwapEndpoints(axis, i, i+1);
-            swapped = true;
+`SweepAxis` (0x005A8500) is an incremental bubble sort. Because objects move only a little
+between frames, the per-axis arrays stay nearly sorted, so each frame costs a handful of swaps
+rather than a full re-sort — the standard sweep-and-prune argument, and the reason this scales.
 
-            // Check if this swap represents an interval START overlapping END
-            if (endpoint[i].is_max == false && endpoint[i+1].is_min == false) {
-                // Two intervals now overlap on this axis
-                // If they overlap on ALL 3 axes (count == 3):
-                if (IncrementOverlap(pair) == 3) {
-                    // Check collision flags compatibility
-                    if (CollisionFlagsCompatible(obj_a, obj_b)) {
-                        // Add to collision pairs list
-                        AddCollisionPair(obj_a, obj_b);
-                    }
-                }
-            }
-            // Check if this swap represents intervals SEPARATING
-            else if (endpoint[i].is_max == true && endpoint[i+1].is_min == true) {
-                if (DecrementOverlap(pair) == 2) {
-                    // No longer overlapping on all 3 axes
-                    // Remove from collision pairs list
-                    RemoveCollisionPair(obj_a, obj_b);
-                }
-            }
-        }
-    }
-} while (swapped);
-```
+Each swap is classified by the two endpoints' `is_min` flags:
 
-**Key insight**: Because objects move incrementally frame-to-frame, the sorted arrays are
-*nearly sorted* each frame, making the bubble-sort O(n) in practice (vs O(n^2) for naive
-all-pairs testing).
+- A **min endpoint moving past a max endpoint** means two intervals began overlapping on this
+  axis. The per-pair axis-overlap count is incremented; when it reaches 3 (overlap on all three
+  axes) the pair is checked against the collision-flag compatibility test and, if compatible,
+  added to the active pair list.
+- A **max endpoint moving past a min endpoint** means two intervals separated. The overlap
+  count is decremented; when it drops below 3 the pair is removed from the active list.
 
-### AABB Computation (FUN_00436130) — C3
+### AABB computation
 
-```c
-void GetAABB(NiAVObject* obj, Vec3* out_min, Vec3* out_max) {
-    // First: get bounding box from geometry (vtable+0xE8)
-    obj->GetBoundingBox(out_min, out_max);
+`FUN_00436130` fetches the object's bounding box through vtable+0xE8, then — if the flag at
+`object+0x3D` is set — **unions** the result with a custom bounds box stored at
+`object+0x40..+0x54`. It takes the componentwise min of the mins and max of the maxes, which
+*expands* the box to cover both. It does not clip the box to the custom bounds. (The prior
+doc's C3 correction was right, and is re-confirmed.)
 
-    // If object has custom extents at +0x3D flag:
-    if (obj->byte_0x3D) {
-        // EXPAND (union) AABB to include custom bounds at +0x40..+0x54   <-- C3
-        out_min->x = min(out_min->x, obj->custom_min_x);  // +0x40
-        out_min->y = min(out_min->y, obj->custom_min_y);  // +0x44
-        out_min->z = min(out_min->z, obj->custom_min_z);  // +0x48
-        out_max->x = max(out_max->x, obj->custom_max_x);  // +0x4C
-        out_max->y = max(out_max->y, obj->custom_max_y);  // +0x50
-        out_max->z = max(out_max->z, obj->custom_max_z);  // +0x54
-    }
-}
-```
+### Collision flag compatibility (0x005A7890)
 
-**C3 [LOW]** — Prior doc's inline comment said "Clamp to custom bounds". That word was
-misleading. The math (`min(out_min, custom_min)`, `max(out_max, custom_max)`) is correct,
-but the operation expands the AABB to include the custom box. It does NOT clamp the AABB
-down to the custom box. The custom bounds represent an EXTRA bounding region to merge into
-the geometric AABB, not a constraint to clip against.
-
-### Collision Flags Compatibility (FUN_005a7890)
-
-Two objects can only collide if their collision flags at object+0x3C are compatible:
-
-```c
-bool CollisionFlagsCompatible(int obj_a, int obj_b) {
-    byte flags_a = *(byte*)(obj_a + 0x3C);
-    byte flags_b = *(byte*)(obj_b + 0x3C);
-
-    // Check: (a's collision-with mask) & (b's collision-as type) & 0x2A
-    if (((flags_b >> 1) & flags_a & 0x2A) != 0) return true;
-    if (((flags_a >> 1) & flags_b & 0x2A) != 0) return true;
-    return false;
-}
-```
-
-The flag byte uses a bitmask where:
-- Bits 0,2,4 = "collides AS type X" (what this object IS)
-- Bits 1,3,5 = "collides WITH type X" (what this object can hit)
-- 0x2A = 0b00101010 = mask for "with" bits
-
-Accessible via Python: `ObjectClass_GetCollisionFlags` (reads byte at object+0x3C)
-
-## Tier 2: Hierarchical Bounding Sphere Test                   [v5-validated 2026-05-28]
-
-### CheckCollision (FUN_005671d0)
-
-After sweep-and-prune finds overlapping AABBs, the game performs a **bounding sphere
-intersection test** via `FUN_005671d0` (called 79,605 times per 15-min session). See OQ1
-for the corrected caller breadth — this function has 12 callers, not the single caller the
-prior call graph implied.
-
-```c
-// this = ObjectClass checking against, param_1 = other object
-bool ObjectClass::CheckCollision(Object* other) {
-    // 1. Early-out: already dead/marked
-    if (this->IsDead_0x34()) return false;
-    if (!this->collision_active_0x9C) return false;
-
-    // 2. Ship-type check: if other is a ship with collision disabled
-    Ship* ship = CastToShip(other);
-    if (ship && ship->collisionManager_0x2DC && ship->collisionManager_0x2DC->disabled_0xAC)
-        return false;
-
-    // 3. Same-set check: both objects must be in same game set
-    int this_set = this->gameObject_0x40->set_id_0x20;
-    if (this_set != other->set_id_0x20)
-        return false;
-
-    // 4. Exclusion list: check event-based exclusion list at this_set+0x14
-    //    (objects recently collided are temporarily excluded)
-    for each exclusion in GetExclusionList(this_set, 0x800E) {
-        if (IsInExclusionList(exclusion, this_gameObject))
-            return true;  // Already known collision
-        other_gameObj = GetGameObjectFromOther(other);
-        if (IsInExclusionList(exclusion, other_gameObj))
-            return true;  // Already known collision
-    }
-
-    // 5. TIMER CHECK: if collision cooldown expired AND no exclusion hit
-    if (this->timer_0x98 > DAT_0089054c && !exclusion_found) {   // DAT_0089054C = 1.2f
-        return true;  // Still in cooldown, report collision
-    }
-
-    // 6. NARROW PHASE: bounding sphere intersection
-    result = CheckSphereIntersection(other);
-    if (result) return true;
-
-    // 7. RECURSIVE CHECK: check attached sub-objects
-    for each child in this->attached_objects_0xB0 {
-        child_obj = LookupObject(child_id);
-        if (child_obj && child_obj->collisionData_0x2C8) {
-            if (child_obj->collisionData->CheckCollision(other))
-                return true;
-        }
-    }
-
-    // 8. STATIC COLLISION: check against static/terrain geometry
-    return CheckStaticCollision(other);
-}
-```
-
-### Bounding Sphere Distance Test (FUN_00567640)
-
-This is the core geometric test:
-
-```c
-bool CheckSphereIntersection(Object* other) {
-    NiNode* this_node = this->gameObject_0x40;
-
-    // Same set check
-    if (this_node->set_id != other->set_id) return false;
-
-    // Get world positions via vtable+0x94 (GetWorldTranslation)
-    Vec3* pos_a = this_node->GetWorldTranslation();
-    Vec3* pos_b = other->GetWorldTranslation();
-
-    // Compute Euclidean distance
-    float distance = ComputeDistance(this_node->set_id, pos_a, pos_b);
-    //   distance = sqrt((bx-ax)^2 + (by-ay)^2 + (bz-az)^2)
-    //   + adjustments from child bounding volumes
-
-    // Compute combined collision radius
-    float combined_radius = GetCombinedRadius(this);
-    //   = NiNode->bound_radius_0x4C * this->scale_0x98 * this->radiusMult_0x34
-
-    // TEST: distance < combined_radius
-    if (distance < combined_radius) {
-        return false;  // Inside combined sphere = possible collision, check children
-    }
-
-    // Recurse into child objects
-    for each child in this->attached_objects_0xB0 {
-        child_obj = LookupObject(child_id);
-        if (child_obj && child_obj->collisionData_0x2C8) {
-            if (child_obj->collisionData->CheckSphereIntersection(other))
-                return true;
-        }
-    }
-    return true;  // Spheres intersect at leaf level
-}
-```
-
-### Distance Computation (FUN_00410570)
-
-```c
-float ComputeDistance(int set_id, Vec3* pos_a, Vec3* pos_b) {
-    float dx = pos_b->x - pos_a->x;
-    float dy = pos_b->y - pos_a->y;
-    float dz = pos_b->z - pos_a->z;
-    float base_distance = sqrt(dx*dx + dy*dy + dz*dz);
-
-    // Apply child bounding volume adjustments
-    for (int i = 0; i < set_id->num_modifiers_0xF8; i++) {
-        float modifier = set_id->modifiers_0xFC[i]->ComputeAdjustment(base_distance, pos_a, pos_b);
-        base_distance += (modifier - base_distance);
-    }
-    return base_distance;
-}
-```
-
-### Collision Radius (FUN_00567190) — C1
-
-```c
-float GetCombinedRadius(CollisionData* this) {
-    if (this->IsDead()) return DAT_00888b54;          // = 0.0f (see C1)
-    if (!this->collision_active_0x9C) return DAT_00888b54;  // = 0.0f
-
-    float ni_bound_radius = *(float*)(this->niNode_0x18 + 0x4C);
-    float scale_factor = this->scale_0x98;
-    float radius_mult = this->radiusMult_0x34;
-
-    return ni_bound_radius * scale_factor * radius_mult;
-}
-```
-
-**C1 [HIGH]** — Prior doc's Global Variables table called `DAT_00888B54` a "large float
-sentinel" used as an "infinite distance". That label is **wrong**. Byte-read at 0x00888B54
-returns `00 00 00 00` = **0.0f**.
-
-The narrative text in the Global Variables row was wrong, but the doc's logic descriptions
-were RIGHT — they just got there by accident:
-
-- **In GetCombinedRadius**: when an object is dead or has collision disabled, returning 0.0
-  means `combined_radius = 0`. Then the bounding-sphere test `distance < combined_radius`
-  is always `false` (since distance is non-negative), so the broad-phase always rejects
-  this object's sphere. The doc's "no collision through this object's sphere" outcome is
-  correct via this zero-radius mechanism.
-
-- **In HandleShipShipCollision** (FUN_005A61C0): the gap test reads
-  `if (DAT_00888B54 <= gap)` = `if (gap >= 0.0)` — that's the *separating spheres* branch.
-  The `else` branch (gap < 0, i.e. spheres overlap) is what calls PostCollisionEvent. The
-  prior doc's narrative `## Ship-Ship Collision` said "If gap < 0 (spheres overlap): post
-  collision event" — that text is correct, because `DAT_00888B54` is 0.0.
-
-**Fix**: read `DAT_00888B54` as a 0.0f comparison threshold (not a sentinel). For OpenBC,
-treat it as a literal 0.0f in both call sites.
-
-**NiBound layout** (at NiNode + 0x40):
-```
-+0x00  float  center_x
-+0x04  float  center_y
-+0x08  float  center_z
-+0x0C  float  radius
-```
-
-The bounding sphere radius at NiNode+0x4C is the NiBound radius computed from the 3D model.
-
-## Tier 3: Narrow Phase -- Per-Type Collision Resolution       [v5-validated 2026-05-28]
-
-### Collision Pair Dispatch (FUN_005a8810)
-
-After sweep-and-prune identifies overlapping pairs and bounding spheres confirm proximity,
-the collision pair is dispatched based on object types via three IsType (vtable+0x8) checks
-against class IDs 0x8125, 0x8009, 0x8007:
-
-```c
-void ProcessCollisionPair(int* pair_data) {
-    int* obj_a = pair_data;
-    int* obj_b = pair_data;  // Second object from pair
-
-    // Check object types via vtable RTTI (class ID 0x8125 = DamageableObject/Ship)
-    if (IsType(obj_a, 0x8125)) {
-        // Ship-to-ship collision (or ship-to-damageable)
-        HandleShipShipCollision(obj_a, obj_b);  // FUN_005a61c0
-    }
-    else if (IsType(obj_a, 0x8009) || IsType(obj_b, 0x8009)) {
-        // Torpedo collision (class 0x8009)
-        Torpedo_DetectCollision(projectile, target);  // FUN_00579010
-    }
-    else if (IsType(obj_a, 0x8007) && IsType(obj_b, 0x8007)) {
-        // Generic physics object collision
-        HandlePhysicsCollision(obj_a, obj_b);  // FUN_005a88e0
-    }
-}
-```
-
-### Pattern Note — Ghidra Decompile Twin-Call Artifact
-
-`FUN_005A8810` shows what looks like 6 sequential virtual calls to `(*vtable+8)(typeID)` in
-the Ghidra decompile output. **The real assembly is "check obj_a then obj_b" for three
-type-IDs** — 3 type-checks × 2 objects = 6 virtual call lines, but only 3 distinct branches.
-Ghidra collapsed both object pointers into one displayed variable.
-
-**When you see this pattern in a dispatcher** (N type-checks rendered as 2N sequential
-`(*vtable+8)(typeID)` calls in the decompile), it's almost always the same artifact. Useful
-to keep in mind when reading similar Ghidra decompiles in OpenBC implementation work.
-
-### Ship-Ship Collision (FUN_005a61c0)
-
-```c
-void HandleShipShipCollision(Ship* ship_a, Ship* ship_b) {
-    // Check if overlap is real (hash table lookup)
-    if (!CheckOverlap(ship_a, ship_b)) return;
-
-    // Get world positions via vtable+0x94
-    Vec3* pos_a = ship_a->GetWorldTranslation();
-    Vec3* pos_b = ship_b->GetWorldTranslation();
-
-    // Get bounding radii via vtable+0xE4 (GetModelBound)
-    float radius_a = GetBoundRadius(ship_a);  // *(float*)(GetModelBound(a) + 0x0C)
-    float radius_b = GetBoundRadius(ship_b);  // (if ship_a->byte_0x7C == 0)
-
-    // Compute gap = distance - radius_a - radius_b
-    float gap = sqrt(dist_sq) - radius_a;
-    if (!ship_a->byte_0x7C)
-        gap -= radius_b;
-
-    // Compare against DAT_00888B54 = 0.0f (see C1)
-    if (gap < 0.0) {                                  // spheres overlap
-        PostCollisionEvent(ship_a, ship_b);  // FUN_005a63a0
-    }
-    else if (gap > 0.0 && was_previously_colliding) {
-        // Separation: post end-collision event
-        PostCollisionEvent(ship_a, ship_b);
-    }
-}
-```
-
-### Physics Object Collision (FUN_005a88e0) — Clar1
-
-For generic physics objects (type 0x8007), the collision includes:
-
-1. **Eligibility check** (FUN_005946a0): both objects must have `collision_enabled_0x1A8` flag set
-2. **Collision-enabled gate (dual byte)**: reads DAT_008E5F58 (client path) or DAT_008E5F59 (host path) depending on DAT_0097FA89 (IsHost) — see Clar1 below
-3. **Velocity threshold**: both objects must have velocity^2 > DAT_008942DC (1.0e-7f minimum speed for collision)
-4. **Angular momentum check**: rotational energy is also checked against threshold
-5. **Contact history check**: prevents re-triggering if already in contact
-6. **Detailed intersection**: Uses `vtable+0x148` (BeginIntersectionTest) and `vtable+0x150` (detailed mesh test)
-
-```c
-void HandlePhysicsCollision(Object* obj_a, Object* obj_b) {
-    if (!CollisionEligible(obj_a, obj_b)) return;
-
-    // Clar1 — dual collision-enabled byte
-    char enabled = DAT_008E5F59;                  // host path
-    if (DAT_0097FA89 == 0)                        // IsHost == 0 -> client
-        enabled = DAT_008E5F58;                   // client path
-    if (enabled == 0) return;                     // collisions globally disabled this side
-
-    // Velocity threshold check
-    Vec3* vel_a = GetVelocity(obj_a);  // FUN_005a05a0 -> NiNode+0x98
-    Vec3* vel_b = GetVelocity(obj_b);
-    float speed_sq_a = vel_a->x*vel_a->x + vel_a->y*vel_a->y + vel_a->z*vel_a->z;
-    float speed_sq_b = vel_b->x*vel_b->x + vel_b->y*vel_b->y + vel_b->z*vel_b->z;
-
-    // Both must be below velocity threshold (rest check)
-    if (speed_sq_a <= DAT_008942DC && speed_sq_b <= DAT_008942DC) {
-        // Also check angular momentum...
-        // If both are essentially stationary: skip
-        if (angular_energy_a <= threshold && angular_energy_b <= threshold) {
-            if (NotAlreadyInContact(obj_a, obj_b))
-                return;  // Both at rest, not already touching
-        }
-    }
-
-    // Initialize collision result structure
-    CollisionResult result;  // 88 bytes (0x58)
-    InitCollisionResult(&result);  // FUN_0058a1a0
-
-    // Perform intersection test
-    if (obj_a->BeginIntersectionTest()) {
-        // Fill result for obj_a
-        FillCollisionData(&result, 0, obj_a->frame_0x36, velocity_a, position_a, angular_vel_a);
-        // Fill result for obj_b
-        FillCollisionData(&result, 1, obj_b->frame_0x36, velocity_b, position_b, angular_vel_b);
-
-        // Execute detailed mesh intersection
-        obj_a->PerformIntersection();  // vtable+0x150
-        obj_b->PerformIntersection();
-    }
-
-    // Cleanup
-    DestroyCollisionResult(&result);  // FUN_0058a1c0
-}
-```
-
-#### Clar1 — Dual Collision-Enabled Bytes
-
-There are **two** collision-enabled bytes, not one:
-
-| Address | Path | Notes |
-|---------|------|-------|
-| `0x008E5F58` | CLIENT (read when IsHost == 0) | SWIG `ProximityManager_SetPlayerCollisionsEnabled` (0x00920074) |
-| `0x008E5F59` | HOST (read when IsHost != 0) | Same byte as **Settings byte 1** sent in opcode 0x00 (network-synced game rule per CLAUDE.md) |
-
-Both bytes serve as collision-damage toggles for their respective side. The HOST byte being
-network-synced means a host can disable collision damage globally for the game session and
-it propagates to clients via the Settings packet. The CLIENT byte is independent — a client
-can disable its own collision-damage processing without telling the host.
-
-For OpenBC: when implementing the dedicated server, both bytes are relevant:
-- Read `0x008E5F59` from your Settings packet to know whether the host has collision damage enabled
-- Honor `0x008E5F58` for any local (proxy/observer/headless) clients you run
-
-The exact policy on which SWIG setter writes which byte is OQ2 below.
-
-### Torpedo Collision (FUN_00579010)
-
-Torpedoes use a different intersection method (vtable+0x140 / +0x144 instead of +0x148 / +0x150):
-
-```c
-void Torpedo_DetectCollision(Torpedo* torpedo, Object* target) {
-    if (target == NULL) return;
-    if (torpedo->dead_0x24) return;
-    if (target->dead_0x24) return;  // target->byte[0x24*4 + 0x24]
-    if (target->object_id == torpedo->owner_id_0x128) return;  // Can't hit launcher
-
-    // Branch based on target type
-    if (IsType(target, 0x8007)) {
-        // Mesh-level intersection test
-        Vec3 contact_point, velocity;
-        torpedo->GetWorldTranslation(&contact_point, &velocity);
-
-        bool hit = target->TestIntersection(torpedo->collision_shape + 0x150, contact_point);
-
-        if (hit) {
-            // Time-of-impact refinement (up to 2 iterations)
-            while (iterations < 2) {
-                if (contact_distance <= 0.0) {
-                    torpedo->dead = true;
-                    torpedo->TriggerDestruction();  // vtable+0x50
-                    break;
-                }
-                // Refine time of impact
-                torpedo->time_to_impact = contact_distance / speed * torpedo->original_toi;
-                hit = target->TestIntersection(torpedo->collision_shape, updated_position);
-            }
-        }
-    }
-    else {
-        // Simpler check for non-mesh objects
-        HandleSimpleTorpedoCollision(torpedo, target);
-    }
-}
-```
-
-## Collision Result Structure (0x58 bytes)
-
-Used by FUN_005a88e0 for physics collisions.
+Two objects may pair only if their flag bytes at `object+0x3C` are mutually compatible:
 
 ```
-Offset  Size  Type         Field                    Notes
-------  ----  ----         -----                    -----
-0x00    1     byte         initialized              Set by InitCollisionResult
-0x04    28    PerObj[0]    object_a_data            7 floats: frame, pos(3), vel(3)
-0x20    28    PerObj[1]    object_b_data            Same layout for object B
-0x3C    4     int          (unknown)                Init 0
-0x40    4     int          contact_count            Number of contact entries
-0x44    4     void*        contact_list_head        Linked list of contact nodes
-0x48    4     void*        contact_list_tail
-0x4C    4     void*        contact_free_pool        Free pool for reuse
-0x50    4     void*        contact_chunk_list       Allocated memory chunks
-0x54    4     int          mode                     Init 2
+compatible(a, b)  ⟺  ((b >> 1) & a & 0x2A) ≠ 0   or   ((a >> 1) & b & 0x2A) ≠ 0
 ```
 
-### Per-Object Collision Data (FUN_005a8c70)
+The byte encodes an interleaved type/mask pair:
 
-Written at `this + param_1 * 0x1C + 4`:
+- bits 0, 2, 4 — "I am type X"
+- bits 1, 3, 5 — "I collide with type X"  (the `0x2A` = `0b00101010` mask)
+
+Shifting one object's "with" bits down by one aligns them against the other's "am" bits, so the
+test reads "does either object want to hit what the other one is". Bit 0 additionally doubles
+as the broad-phase participate flag described above.
+
+Exposed to script as `ObjectClass_GetCollisionFlags`.
+
+## Pipeline A — Dispatch (0x005A8810)                   [corrected — C2]
+
+`ProcessAllPairs` (0x005A8740) walks the circular pair list at `PM+0x0C` and hands each pair to
+the dispatcher. The dispatcher performs RTTI-style type tests through vtable+0x8 and routes to
+one of three leaf handlers.
+
+The prior doc showed a symmetric three-way if/else. The real logic is **asymmetric**, and it
+normalizes argument order:
+
+| Test | Route | Ordering |
+|------|-------|----------|
+| Either object is class **0x8125** (damageable) | `0x005A61C0` ship-ship | the damageable object is swapped into argument 0 |
+| Either object is class **0x8009** (torpedo) | `0x00579010` torpedo | the torpedo is swapped into argument 0 |
+| **Both** objects are class **0x8007** (physics) | `0x005A88E0` physics | as-is |
+
+Only the physics branch requires both objects to match. The first two are tested on each object
+independently, with the interesting object normalized into the first argument so the handler
+can assume its role. The prior doc's pseudocode tested 0x8125 on object A only and missed the
+normalization entirely.
+
+> **Reading note.** The Ghidra decompile of this function shows what looks like six sequential
+> virtual calls, because it collapsed the two object pointers into a single displayed variable.
+> The real code is three type-IDs tested against two objects. The prior doc flagged this as a
+> "twin-call artifact" and that reading is correct — but note that the artifact *hid the
+> asymmetry*, which is why the old pseudocode was wrong. When a dispatcher renders as 2N
+> identical-looking virtual calls, recover the argument bindings from the call site before
+> trusting the branch structure.
+
+## Pipeline A — Ship / Damageable narrow phase (0x005A61C0)
+
+The handler for class 0x8125. It:
+
+1. **Registers the pair.** Looks the pair up in a hash table hanging off the object
+   (`+0x9C` / `+0xA0` / `+0xA8`) and inserts it if absent. The insert/found distinction is the
+   real meaning of what the prior doc guessed at as `was_previously_colliding`.
+2. **Measures the gap.** Reads both world positions (vtable+0x94) and both bounding-sphere radii
+   (vtable+0xE4 → `GetModelBound`, radius at the returned NiBound+0x0C), then computes
+   `gap = distance − radiusA`, subtracting `radiusB` as well unless the flag at `object+0x7C` is
+   set (a one-sided test used for objects that should be treated as points).
+3. **Branches on sign.** A negative gap means the spheres overlap → post the collision event. A
+   positive gap on a pair that was already registered is the separation case → post the
+   corresponding event.
+
+The threshold it compares against is a literal **0.0** — the prior doc's C1 correction (that
+`DAT_00888B54` is `0.0f`, not a "large sentinel") is behaviorally right, though see
+**Corpus Limits** on why the *address* can no longer be cited as byte-confirmed.
+
+### Ship-ship collision uses bounding spheres only
+
+There is no triangle-mesh test between two ships. The collision volume is the NiBound sphere
+radius scaled by the object's multipliers. This is why two long, thin ships can register a
+collision while a visual inspection says they missed — the spheres circumscribe the hull.
+Torpedoes, by contrast, *do* run a mesh-level test (below).
+
+### Event posting (0x005A63A0)                          [corrected — C11]
+
+The prior doc said this function posts event `0x00800050`. That is what it usually posts, but
+the function does not hardcode it:
+
+- It reads the event code from **`object+0x6C`** and **returns immediately if that field is 0**.
+- It fills `evt+0x28` = this object, `evt+0x2C` = the other object.
+- If **`object+0x74`** is non-zero it posts a **second** event.
+- A sibling function (`FUN_005A6340`) does the same using `object+0x68` and a 0x28-byte event.
+
+So `object+0x68` / `+0x6C` / `+0x70` / `+0x74` form a **per-object event-type configuration
+block**. Objects configure *which* events their collisions raise. An OpenBC implementation that
+hardcodes `0x00800050` will be right for ships and wrong for anything that configures itself
+differently — including, notably, objects that set the field to 0 and therefore raise no
+collision event at all.
+
+The posted event is wrapped in a `TGObjPtrEvent` (factory 0x010C) and flows through
+TGEventManager. See [tgobjptrevent-class.md](../protocol/tgobjptrevent-class.md).
+
+## Pipeline A — Torpedo narrow phase (0x00579010)
+
+The handler for class 0x8009. Unlike ships, torpedoes run detailed geometry tests.
+
+1. Reject if either object is dead, or if the target's ID equals the torpedo's owner ID at
+   `torpedo+0x128` — a torpedo cannot hit its launcher.
+2. For mesh-capable targets (class 0x8007), begin an intersection test through vtable+0x140 and
+   refine it through vtable+0x144.
+3. **Time-of-impact refinement** runs up to **2 iterations**, walking the torpedo's position back
+   along its path to find the crossing point rather than accepting the first overlapping frame.
+4. On impact, a destruction virtual (vtable+0x50) is invoked — **on the object at
+   `torpedo+0x18`, not on the torpedo itself** (C13). The class of that object was not
+   confirmed, so treat the old "TriggerDestruction" attribution as provisional.
+5. Non-mesh targets take a simpler path (`FUN_005791D0`).
+
+## Pipeline A — Physics-object handler (0x005A88E0)     [rewritten — C3]
+
+The handler for class 0x8007 (both objects). **This is the section the prior doc got most
+wrong**, and the correction changes the guidance for OpenBC.
+
+### What the prior doc claimed
+
+That `FUN_005A88E0` reads `DAT_0097FA89` as an **IsHost** flag, and uses it to choose between a
+"client path" collision-enabled byte (`0x008E5F58`) and a "host path" one (`0x008E5F59`); and
+that a zero byte means "collisions globally disabled on this side".
+
+### What the binary does
+
+Every element of that is wrong.
+
+**The flag is GameLive, not IsHost.** Per CLAUDE.md's corrected global table, `0x0097FA89` is
+`GameLive` (1 = a live multiplayer game is running), `0x0097FA8A` is `IsHost`, and `0x0097FA88`
+is `HasLocalPlayer`. Independent corroboration inside the collision code itself:
+`FUN_005AE140` (`Ship::IsPlayerControlled`) uses the *same byte* to choose between testing the
+ship's own local-player flag at `ship+0x2E4` (multiplayer) and comparing against the single
+local player ship (single-player) — a choice that only makes sense if the flag means
+"is a live MP game running", not "am I the host".
+
+**The two bytes are a preference and its network-authoritative override**, not two sides of a
+connection:
+
+| Address | Role |
+|---------|------|
+| `0x008E5F58` | The **local / single-player** collision-damage preference. Written by the SWIG setter `ProximityManager_SetPlayerCollisionsEnabled` (0x00614990) and by the main-menu UI. |
+| `0x008E5F59` | The **effective multiplayer value**. The *host* seeds it from `0x008E5F58` in the MultiplayerGame constructor (gated on `0x0097FA8A`, the real IsHost). It is written by the opcode 0x16 handler, and shipped to clients in the Settings packet (opcode 0x00) — this is the byte CLAUDE.md calls "Settings byte 1". |
+
+So the gate reads: *in a live MP game, use the network-authoritative value; otherwise use the
+local preference.* **This closes OQ2.**
+
+**And a zero byte does not disable collisions.** It exempts **player-controlled ships only**:
+
+> If the selected byte is 0, the handler tests each object — cast to Ship via `FUN_005AB670`
+> (which uses class ID **0x8008**, not 0x8125) — and returns early if *either* object is a
+> player-controlled ship (`FUN_005AE140`). Otherwise it falls through and collides normally.
+
+Non-player physics objects keep colliding with each other regardless. Which is exactly what the
+SWIG setter's name says on the tin: **`SetPlayerCollisionsEnabled`**. The setting means "can
+players' ships collide", the classic multiplayer griefing toggle — not "is collision detection
+on".
+
+### The rest of the handler
+
+Once past the gate:
+
+- **Eligibility** (`FUN_005946A0`): both objects need the flag at `+0x1A8`. This function also
+  walks a **per-object ignore list** at `object+0x194`, keyed on the other object's ID at
+  `entry+0x04` — objects can be told to permanently ignore specific other objects. Undocumented
+  before this pass.
+- **Rest check**: both objects' squared linear speeds are compared against a `1.0e-7` threshold,
+  and angular energy is checked likewise. Two objects that are both essentially at rest and not
+  already in contact are skipped, so resting objects do not machine-gun collision events.
+- **Intersection**: an 88-byte (0x58) collision-result structure is built on the stack, per-object
+  blocks are filled, and the detailed mesh intersection runs through vtable+0x148 (begin) and
+  vtable+0x150 (perform).
+
+### Collision-result structure (0x58 bytes)
+
+| Offset | Size | Field |
+|--------|------|-------|
+| 0x00 | 1 | initialized |
+| 0x04 | 0x1C | per-object block A |
+| 0x20 | 0x1C | per-object block B |
+| 0x3C | 4 | (unknown) |
+| 0x40 | 4 | contact count |
+| 0x44 | 4 | contact list head |
+| 0x48 | 4 | contact list tail |
+| 0x4C | 4 | contact free pool |
+| 0x50 | 4 | contact chunk list |
+| 0x54 | 4 | mode (init 2) |
+
+The two 0x1C per-object blocks are **most likely** `{ mass, linear velocity (3), angular
+velocity (3) }`. The prior doc described them as `{ frame_number, position(3), velocity(3) }`,
+but no position is ever written into them, and field 0 is `object+0xD8` — which the damage code
+independently confirms is **mass**. Treat the field-0 identification as solid and the rest as
+probable.
+
+## Pipeline B — the bounding-sphere proximity query
+
+A separate, self-contained facility. It answers "what is near this thing", recursively, over
+an object's attached-child hierarchy. It is *not* a stage of the collision pipeline.
+
+### Entry: per-ship weapon sweep (0x005856D0)           [corrected — C7]
+
+The prior doc called this `BuildCollisionPairsForSets` and said it enumerates "4 set fields" of
+per-Set object lists. Neither part is true.
+
+It operates on a **Ship**, and the four offsets it reads — `+0x2B4`, `+0x2B8`, `+0x2BC`,
+`+0x2D4` — are the ship's **weapon-system pointers** (torpedo, phaser, pulse, tractor). It gates
+on the ship's collision-data node at `ship+0x2C8`, enumerates each weapon system's live objects,
+and runs the sphere hierarchy against each. It is a *per-ship weapon-object proximity sweep*.
+
+Consequently the `.bss` block at `0x0098D328`–`0x0098D33C` is **not** the engine's persistent
+collision-pair storage (C8). `FUN_005856D0` frees the chunk list and zeroes all six globals at
+the top of every call — it is a **per-call scratch pool** (12-byte nodes; `0x0098D33C` is the
+chunk size, initialized to 2).
+
+### The collision-data node                             [corrected — C6]
+
+`FUN_005671D0`, `FUN_00567640` and `FUN_00567190` do not operate on `ObjectClass`. Their `this`
+is a **collision-data node**, reached from a ship via `ship+0x2C8`:
+
+| Offset | Field |
+|--------|-------|
+| 0x18 | NiNode |
+| 0x34 | radius multiplier |
+| 0x40 | owner object |
+| 0x98 | **multiplier** (see C5) |
+| 0x9C | collision-enabled byte |
+| 0xAC | child count |
+| 0xB0 / 0xB4 / 0xB8 | child list head / tail / freelist |
+
+### CheckCollision (0x005671D0)
+
+In order:
+
+1. Reject if dead (a call to `FUN_0056C350` — **not** a field test at `+0x34`, as the prior doc
+   had it; `+0x34` is the radius multiplier).
+2. Reject if the enabled byte at `+0x9C` is clear.
+3. Reject if the other object is a ship whose collision manager is disabled.
+4. Reject if the two objects are in different game Sets.
+5. Check the **exclusion list** (event class `0x800E`) — recently-collided objects are temporarily
+   excluded from re-detection. A hit here short-circuits to "already known".
+6. **The `+0x98` gate.** If the multiplier at `+0x98` exceeds `1.2` and no exclusion matched, the
+   function reports a hit **without running the geometric test**.
+7. Otherwise run the sphere test (`FUN_00567640`).
+8. Recurse into attached children via the `+0xB0` list. The walk also **lazily unlinks stale
+   entries** whose IDs no longer resolve — undocumented before this pass.
+9. Fall through to `FUN_00567830`, which is a **local-player-ship special case**, not the
+   "terrain / static geometry" test the prior doc claimed.
+
+**C5 — the `+0x98` "cooldown timer" is not a timer.** The prior doc described `+0x98` as a
+per-object collision cooldown compared against a 1.2-second threshold, and built a step-5
+pseudocode around it that reads as nonsense ("still in cooldown, report collision"). It reads as
+nonsense because the premise is false. `+0x98` is a **float multiplier** — the *same* value
+`GetCombinedRadius` multiplies the NiBound radius by. Nothing in these functions accumulates a
+time delta into it. Until a setter cross-reference pins its meaning, describe it factually: *a
+float multiplier which, when it exceeds 1.2 and no exclusion matched, causes the query to report
+a hit without testing geometry.* Do not call it a cooldown, and do not confuse it with the
+genuine per-pair timer in [collision-rate-limiting.md](collision-rate-limiting.md).
+
+### The sphere test (0x00567640)                        [corrected — C4]
+
+The prior doc's pseudocode had the return polarity inverted. The real shape:
+
+1. A special case fires first if the second parameter is 0 and the owner is the local player ship.
+2. Reject if the two objects are in different Sets.
+3. Compute the distance between world positions (vtable+0x94 on each), and the combined radius.
+4. **If the combined radius is LESS than the distance**, the sphere does not reach the target →
+   descend into the child list and test each child's own collision node; return 1 if any child
+   reports a hit, else 0. Stale child IDs are unlinked on the way through.
+5. **Otherwise fall through and return 1 — intersecting.**
+
+So `1` means *intersecting*. The prior doc's `if (distance < combined_radius) return false` was
+backwards, and it also dropped the function's second parameter entirely.
+
+### Combined radius (0x00567190)
+
 ```
-+0x00  int    frame_number          Object's physics frame counter
-+0x04  float  position_x            World position X
-+0x08  float  position_y            World position Y
-+0x0C  float  position_z            World position Z
-+0x10  float  velocity_x            Linear velocity X
-+0x14  float  velocity_y            Linear velocity Y
-+0x18  float  velocity_z            Linear velocity Z
+radius = NiBound_radius (NiNode + 0x4C) × node+0x98 × node+0x34
 ```
 
-## Two Distinct "CollisionEvent" Entities — Clar2
+Returns **0.0** when the object is dead or collision-disabled. A zero radius makes the test
+`radius < distance` unconditionally true for any non-zero separation, so the query descends past
+the object and never reports it — the "disabled" behavior falls out of the arithmetic rather
+than being an explicit branch.
 
-This doc and the binary use the name "CollisionEvent" for **two different things**. They are
-distinct objects with distinct purposes, and confusing them will burn an OpenBC implementer.
+The NiBound structure lives at `NiNode+0x40` and is four floats — `center.xyz` then `radius` —
+which is why the radius reads at `NiNode+0x4C`. Offsets here are **byte** offsets; `node+0x18`
+is the NiNode pointer.
 
-| # | Entity | Address / class | Role |
-|---|--------|-----------------|------|
-| 1 | **Physics CollisionEvent struct** (88 bytes, 0x58) | SWIG class string at `0x008E584C` | Stack-allocated by `FUN_005A88E0`; owns the contact list (head/tail/free-pool); fed to `FUN_005952D0` DoDamage_CollisionContacts for per-contact damage. The struct laid out in the "Collision Result Structure" section above. Python accessors GetCollisionForce/GetPoint/GetNumPoints at 0x0091F7DC..0x0091F818. |
-| 2 | **Wire-event posted to TGEventManager** | event-code `0x00800050`, class-ID `0x00008124` | Posted by `FUN_005A63A0` (PostCollisionEvent). Wrapped by **TGObjPtrEvent** (factory `0x010C`, SWIG class string "TGObjPtrEvent" at `0x008D8594` and "_p_TGObjPtrEvent" at `0x008D85A4`). This is what flows through TGEventManager dispatch and ends up on the wire as opcode 0x15 (CollisionEffect). |
+### Distance (0x00410570)                               [corrected — C12]
 
-The relationship between the two: entity #1 (the physics struct) lives inside the collision
-detection tick and never goes on the wire. Entity #2 (the TGEvent) is generated as a result
-of detection and IS the network-side collision event. Both are referenced in the doc's
-`## Event Types` table — see the row for `0x00800050` and `0x00008124`.
+Euclidean distance between the two world positions, followed by a modifier loop over the Set's
+modifier array (`set+0xF8` = count, `set+0xFC` = array), each of which may adjust the result.
+The prior doc's pseudocode fed the running value back into each iteration; the real code holds
+the **base distance fixed** across the loop and lets each modifier adjust from that baseline.
 
-Cross-anchored from protocol leaf #15 (collision-effect-protocol.md) and protocol leaf #13
-(tgobjptrevent-class.md).
+## From detection to damage                             [rewritten — C14, C15]
 
-## Collision Energy Calculation                                [v5-validated 2026-05-28]
+This is where the prior doc went most seriously wrong, and the correction reaches into two
+sibling docs.
 
-### DoDamage_CollisionContacts (FUN_005952D0)
+The prior doc presented `FUN_005952D0` (`DoDamage_CollisionContacts`) as *the* collision damage
+formula:
 
-The collision energy/force that feeds into the damage system is computed as follows
-(cross-anchored from gameplay foundation #1, damage-system.md — all 5 constants
-byte-confirmed there too):
+> `per_contact_damage = clamp((force / mass / num_contacts) × 0.1 + 0.1, 0, 0.5)`, then
+> `DoDamage(..., damage, 6000.0f)` with 6000.0 as a "max damage cap".
 
-```c
-void DoDamage_CollisionContacts(Ship* this, CollisionEvent* event) {
-    int num_contacts = event->num_points;        // event+0x38
-    float total_force = event->collision_force;   // event+0x40
-    float mass = this->mass_0xD8;                 // ship mass from property
+**The two parameters are swapped, and the function is cosmetic.**
 
-    // Compute damage per contact point
-    float raw_damage = (total_force / mass) / num_contacts;
-    float damage = raw_damage * DAT_00893f28 + DAT_0088bf28;
-    //                          ^scale = 0.1f  ^offset = 0.1f
+`DoDamage` (`0x00594020`) is the **DamageVolume** system — visible hull scarring. Its signature
+is `(local_position, RADIUS, strength)`. The second parameter is divided by the object's scale
+before use, which is what proves it is a *size*, not a damage amount. The chain allocates a
+0x38-byte volume, scales it, and pushes it into the object's damage-volume array. It never
+touches hull or subsystem hit points. It is gated on the ship's damage-mesh node (`ship+0x140`),
+so **on a headless server it is a no-op**.
 
-    // Clamp to maximum
-    if (damage > DAT_008887a8) {              // 0.5f
-        damage = 0.5;  // 0x3f000000 = 0.5f
-    }
+Therefore, in `FUN_005952D0`:
 
-    for (int i = 0; i < num_contacts; i++) {
-        Vec3 contact_point = event->GetPoint(i);
+- the clamped **0.1 … 0.5** value is a **volume radius**, not damage;
+- the inline **6000.0** (`0x45BB8000`) is the volume **strength** constant, not a damage cap.
 
-        // Transform to ship-local coordinates
-        Vec3 local = contact_point - ship->NiNode->world_position;
-        float inv_scale = DAT_00888860 / ship->NiNode->bound_radius;   // 1.0f / radius
-        Vec3 normalized = MatrixMultiply(local, ship->NiNode->rotation_matrix) * inv_scale;
+**The real collision HP path is `FUN_005AFAD0`**, reached through the
+`ShipClass::HostCollisionEffectHandler` thunk at `0x005AFAB0`, gated on
+`IsHost (0x0097FA8A) OR NOT GameLive (0x0097FA89)`:
 
-        // Apply damage at this position
-        DoDamage(this, &normalized, damage, DAT_45bb8000);
-        //                                  ^6000.0 max damage cap (inline immediate)
-    }
-}
-```
-
-### Damage Formula Summary
+| Quantity | Source |
+|----------|--------|
+| collision force | collisionInfo + 0x40 |
+| contact count | collisionInfo + 0x38 |
+| ship mass | ship + 0xD8 |
 
 ```
-per_contact_damage = clamp((force / mass / num_contacts) * 0.1 + 0.1, 0, 0.5)
-total_damage_per_contact = per_contact_damage * 6000.0 (max damage cap)
+damage = (force / mass) / contact_count
+if damage > 0.01:
+    damage = damage × 900.0 + 500.0
 ```
 
-| Symbol | Source | Value |
-|--------|--------|-------|
-| `force` | CollisionEvent+0x40 (collision impulse magnitude) | runtime |
-| `mass` | ship+0xD8 (from ShipProperty) | runtime |
-| `num_contacts` | CollisionEvent+0x38 | runtime |
-| `SCALE` | DAT_00893F28 | 0.1f |
-| `OFFSET` | DAT_0088BF28 | 0.1f |
-| `CLAMP` | DAT_008887A8 | 0.5f |
-| `MAX_DAMAGE` | inline immediate 0x45BB8000 | 6000.0f |
-| `INV_SCALE` | DAT_00888860 | 1.0f |
+Then, **for each contact point**: convert the world contact position into ship-local space —
+subtract the node's world translation (`NiAVObject+0x88`), inverse-rotate by the world rotation
+matrix (`+0x64`), and divide by the world **scale** (`+0x94`) — and call the subsystem damage
+distributor `FUN_005AFD70` with a search radius of **1.5** and `source` = **the other colliding
+object** (which is what attributes the kill).
 
-### Force Computation in CollisionEvent
+**C15** — note that scale divisor. The prior doc's contact transform divided by the *bounding
+sphere radius*. That is a genuine numerical error for any ship whose model scale is not 1.0.
 
-The `collision_force` float (event+0x40) is computed by the collision response system
-during the physics tick. It represents the magnitude of the impulse applied during the
-collision, which depends on:
+Both pipelines run: `Ship::AddDamage` (0x005B0060) calls the subsystem distributor for HP and
+then the DamageVolume chain for visuals, back to back. They are not alternatives; they are the
+HP half and the cosmetic half of the same event. The damage side is documented in
+[collision-shield-interaction.md](collision-shield-interaction.md).
 
-- **Relative velocity** of the two objects at the contact point
-- **Mass** of the objects involved
-- **Coefficient of restitution** (bounce factor)
+## The wire side: host validation of opcode 0x15        [expanded]
 
-The force is computed in the physics engine's collision response phase (the mesh intersection
-handlers at vtable+0x150), which runs AFTER detection confirms overlap.
+Collision *detection* runs on the client. The client reports the collision to the host as opcode
+0x15 (`CollisionEffect`), and the host validates it before applying damage — which is why a
+headless dedicated server does not need to run collision detection itself.
 
-## Call Graph Summary
+The prior doc mentioned a single distance gate. The handler (already symbol-named
+`Handler_CollisionEffect_0x15` in the refreshed corpus) applies **three**:
 
-```
-FUN_0040ffb0 (SimulationTick)
-  |
-  +-> FUN_005856d0 (BuildCollisionPairsForSets)    <-- 0x005857FF is here
-  |     |
-  |     +-> FUN_00585910 (CollectObjectsFromSet)     -- per-Set object enumeration
-  |     +-> FUN_005671d0 (CheckCollision)             -- 79,605 calls/15-min  (NOTE: 12 callers total — see OQ1)
-  |     |     |
-  |     |     +-> FUN_0056c350 (IsDead check)
-  |     |     +-> FUN_005ab670 (CastToShip)
-  |     |     +-> FUN_00599290 (ExclusionListCheck)   -- event 0x800E filter
-  |     |     +-> FUN_00567640 (SphereIntersection)   -- bounding sphere test
-  |     |     |     |
-  |     |     |     +-> vtable+0x94 (GetWorldTranslation) x2
-  |     |     |     +-> FUN_00410570 (ComputeDistance)     -- Euclidean + modifiers
-  |     |     |     +-> FUN_00567190 (GetCombinedRadius)   -- NiBound * scale * mult
-  |     |     |
-  |     |     +-> FUN_00567830 (StaticCollisionCheck)  -- terrain/static geometry
-  |     |
-  |     +-> [Results stored in global collision pair set at 0x0098d328-0x0098d33C]
-  |
-  +-> FUN_005a83a0 (ProximityManager::Update)
-        |
-        +-> FUN_005a8470 (UpdateAABBEndpoints)     -- per-object AABB refresh
-        +-> FUN_005a8500 (SweepAxis) x3            -- sweep-and-prune per axis
-        |     |
-        |     +-> FUN_005a9250 (SwapEndpoints)     -- bubble-sort swap
-        |     +-> FUN_005a9850/FUN_005a9820 (IncrementOverlap/DecrementOverlap)
-        |     +-> FUN_005a7890 (CollisionFlagsCompatible)
-        |     +-> FUN_005a9360 (CreateCollisionPair)
-        |     +-> FUN_005a9390 (PairEquals)
-        |
-        +-> FUN_005a8740 (ProcessAllPairs)
-              |
-              +-> FUN_005a8810 (DispatchCollisionPair)
-                    |
-                    +-> FUN_005a61c0 (Ship-Ship)      -- class 0x8125
-                    +-> FUN_00579010 (Torpedo-Object)  -- class 0x8009
-                    +-> FUN_005a88e0 (Physics-Physics) -- class 0x8007
-```
+1. **Sender identity.** The sender's ship is resolved from the player ID and must be **one of the
+   two objects named in the event**. You cannot report a collision you are not part of.
+2. **Player-target discard.** If the sender's ship is the event *source* and the *destination* is
+   a player-controlled ship, the event is thrown away. A client cannot unilaterally inflict a
+   collision on another player.
+3. **Distance.** The host recomputes `gap = |posA − posB| − radiusA − radiusB` using the same
+   vtable+0x94 / vtable+0xE4 math as the ship-ship narrow phase, and discards the event if the
+   gap is **≥ 26.0**.
 
-## Global Variables                                            [v5-validated 2026-05-28]
+On acceptance, the handler **rewrites the event type to `0x008000FC`**
+(`ET_HOST_OBJECT_COLLISION`) and reposts it locally. Gates 1 and 2 are anti-cheat checks that
+were entirely absent from the prior doc.
 
-| Address | Type | Name | Notes |
-|---------|------|------|-------|
-| 0x008E5F58 | byte | g_CollisionEnabled_Client | Client-path toggle; SWIG `ProximityManager_SetPlayerCollisionsEnabled` (Clar1) |
-| 0x008E5F59 | byte | g_CollisionEnabled_Host | Host-path toggle; same byte as Settings byte 1 in opcode 0x00 (Clar1) |
-| 0x0098D328 | int | collisionPairCount | Active collision pair count |
-| 0x0098D32C | void* | collisionPairListHead | Linked list head |
-| 0x0098D330 | void* | collisionPairListTail | Linked list tail |
-| 0x0098D334 | void* | collisionPairFreePool | Free pool for reuse |
-| 0x0098D338 | void* | collisionPairChunks | Allocated memory chunks |
-| 0x0098D33C | int | collisionPairPoolSize | Init 2 (entries per chunk) |
-| 0x008942DC | float | velocityThresholdSq | 1.0e-7f — min speed^2 for physics collision |
-| 0x0089054C | float | collisionCooldownTime | 1.2f — timer threshold (object+0x98) for re-collision |
-| 0x00893F28 | float | damageScaleFactor | 0.1f — collision damage tuning constant |
-| 0x0088BF28 | float | damageBaseOffset | 0.1f — collision damage base threshold |
-| 0x008887A8 | float | maxDamagePerContact | 0.5f — clamp value |
-| 0x00888860 | float | normalizationConstant | 1.0f — used in contact-point normalization |
-| 0x00888B54 | float | f_Zero_CollisionThreshold | **0.0f** (NOT a "large sentinel" — see C1). Used as gap-test threshold and zero-radius for dead objects. |
-| 0x008955C8 | float | hostGapValidationThreshold | 26.0f — host-side validation gate for received CollisionEffect (cross-anchored from protocol leaf #15) |
-| 0x45BB8000 | float | max_damage (inline) | 6000.0f — passed inline to DoDamage |
+> This bears directly on CLAUDE.md's known issue *"Collision damage authority inverted — our
+> server accepts client `CollisionEffect(0x15)` without server-side recomputation."* The stock
+> host performs all three gates. An OpenBC server that skips them accepts forged collisions.
 
-## Event Types                                                 [v5-validated 2026-05-28]
+## Constants                                            [downgraded — C16]
 
-| Event Code | Name | Notes |
-|------------|------|-------|
-| 0x00800050 | ET_OBJECT_COLLISION | Client-detected collision (wrapped in TGObjPtrEvent — see Clar2) |
-| 0x008000FC | ET_HOST_OBJECT_COLLISION | Host-validated collision |
-| 0x00800053 | ET_COLLISION_BROADCAST | Effect broadcast to clients |
-| 0x0000800E | (exclusion event) | Temporary collision cooldown |
-| 0x00008124 | CT_COLLISION_EVENT | CollisionEvent class type ID (wire-side; cross-anchored from protocol leaf #15) |
+Every float below is **confirmed by value** as an inline literal in the decompiled code. None of
+the `DAT_` **addresses** can be confirmed from `reference/decompiled/` — Ghidra inlined every
+float, and not one of these symbols appears anywhere in the 19 files. The prior doc marked them
+all "byte-confirmed / confidence: high"; that confidence came from a raw byte-read pass, not from
+this corpus, and should be re-anchored in Ghidra before being cited as evidence.
 
-## Object Type IDs (used in collision dispatch)
+| Address (unverified here) | Value | Role |
+|---------|-------|------|
+| 0x00888B54 | 0.0 | gap threshold (ship-ship); zero-radius return for dead objects |
+| 0x008942DC | 1.0e-7 | squared-velocity rest threshold (physics handler) |
+| 0x0089054C | 1.2 | the `+0x98` multiplier threshold in the proximity query |
+| 0x00893F28 | 0.1 | DamageVolume radius scale (cosmetic) |
+| 0x0088BF28 | 0.1 | DamageVolume radius offset (cosmetic) |
+| 0x008887A8 | 0.5 | DamageVolume radius clamp (cosmetic) |
+| 0x00888860 | 1.0 | normalization constant |
+| 0x008955C8 | 26.0 | host gap-validation gate for opcode 0x15 |
+| (inline 0x45BB8000) | 6000.0 | DamageVolume **strength** (not a damage cap) |
+| (inline) | 900.0 / 500.0 / 0.01 | real collision-damage rescale in `FUN_005AFAD0` |
 
-| Type ID | Name | Collision Behavior |
-|---------|------|-------------------|
-| 0x8125 | DamageableObject/Ship | Ship-ship: bounding sphere + event |
-| 0x8009 | Torpedo/Projectile | Ray/sphere intersection, time-of-impact |
-| 0x8008 | ShipClass | Subtype of DamageableObject |
-| 0x8007 | PhysicsObject | Full mesh intersection, velocity-based |
-| 0x8003 | GenericObject | Basic AABB overlap only |
+**Note the reclassification**: the 0.1 / 0.1 / 0.5 / 6000.0 group are *cosmetic* volume
+parameters, not damage tuning. Any OpenBC damage model built on them is modelling hull paint.
 
-## Key Design Decisions
+## Class IDs
 
-1. **No triangle-mesh ship-ship detection**: Ship-to-ship collisions use ONLY bounding
-   spheres. The NiBound radius (NiNode+0x4C) determines the collision volume. This is
-   why large ships with elongated shapes can collide before they visually touch.
+| ID | Class | Notes |
+|----|-------|-------|
+| 0x8007 | PhysicsObject | full mesh intersection; both objects must match to route here |
+| 0x8008 | Ship | used by `CastToShip` (0x005AB670) |
+| 0x8009 | Torpedo / projectile | mesh test + time-of-impact refinement |
+| 0x8125 | DamageableObject | routes to ship-ship narrow phase |
+| 0x800E | exclusion-list event | temporary re-detection suppression |
 
-2. **Torpedoes use mesh intersection**: Unlike ships, torpedoes DO use detailed geometry
-   tests (vtable+0x140/+0x150) to determine exact impact points.
+## Event codes
 
-3. **Sweep-and-prune is the workhorse**: With 79,605 CheckCollision calls per session,
-   the broad-phase filtering is critical. The incremental sort means most frames only
-   need a handful of swaps.
+| Code | Name | Notes |
+|------|------|-------|
+| 0x00800050 | ET_OBJECT_COLLISION | the *usual* client-detected collision event — but see C11: the code is read from `object+0x6C`, not hardcoded |
+| 0x008000FC | ET_HOST_OBJECT_COLLISION | what the host rewrites an accepted opcode 0x15 into |
+| 0x00800053 | ET_COLLISION_BROADCAST | effect broadcast to clients |
+| 0x0000800E | (exclusion) | temporary collision suppression |
 
-4. **Collision cooldown timer**: Object+0x98 acts as a cooldown (compared against
-   `DAT_0089054C` = 1.2f) to prevent rapid-fire collision events when two ships grind
-   against each other. **Separate** mechanism from the CLAUDE.md "collision rate limiting
-   (ship+0xEC)" enable flag.
+## Corpus Limits — read this before trusting a negative
 
-5. **Client-authoritative detection**: Collision detection runs on the CLIENT, not the
-   server. Clients send opcode 0x15 to the host, which validates distance against
-   `DAT_008955C8` = 26.0f and applies damage. This is why the dedicated server headless
-   mode does NOT need to run collision detection itself. (Cross-anchored from protocol
-   leaf #15.)
+`reference/decompiled/` contains **18,494 promoted function bodies**. It also references **4,170
+distinct `&LAB_` code blocks that Ghidra never promoted** — their bodies are simply **not in the
+dump**. Roughly 253 of those fall inside the ship/weapon/damage range (0x00540000–0x005C0000).
+Several are name-provable from adjacent registration strings, including
+`ShieldClass::HandleSetShieldStat` (0x0056AAE0), `ShipClass::CollisionEffectHandler` (0x005AF9C0),
+`ShipClass::HostCollisionEffectHandler` (0x005AFAB0) and `ShipClass::Destroyed` (0x005B00A0).
 
-6. **Velocity threshold for physics**: Objects at rest (velocity^2 < DAT_008942DC = 1.0e-7f)
-   are excluded from physics collision to avoid constant collision events from resting
-   objects.
+The consequence is structural, not incidental: **virtual methods and event handlers are reached
+only through vtables and function pointers, so they have zero textual callers even when they
+unquestionably run.** Functions with no caller anywhere in the corpus that certainly execute
+include `FUN_00595500`, `FUN_005AF630`, `FUN_005AFAD0`, `FUN_005952D0`, and `FUN_00592C00`.
 
-7. **Dual host/client collision-enabled bytes**: The HOST can disable collision damage
-   globally via DAT_008E5F59 (network-synced in Settings packet); the CLIENT can disable
-   its own local collision processing via DAT_008E5F58 independently. See Clar1.
+Therefore:
+
+- "I grepped and found no caller" is **worth nothing** in this corpus.
+- "No code path does X" is **not a conclusion this corpus can support**. Say *"absent from the
+  dump"* and name the address range that is missing.
+- Vtable slot claims cannot be checked here at all — the dump contains no vtable byte data.
+
+Closing that gap means a Ghidra pass that force-disassembles the `&LAB_` targets and re-exports.
 
 ## Open Questions
 
-- **OQ1** — Caller breadth of CheckCollision (FUN_005671D0). The prior doc's call graph
-  showed `CheckCollision` called only from `BuildCollisionPairsForSets`. Actual xrefs show
-  **12 callers**: BuildCollisionPairsForSets, recursion-into-children, plus 10 external
-  sites (FUN_00489910, FUN_004FECF0, FUN_00501510, FUN_00501610 ×2, FUN_00544200,
-  FUN_00538C90, FUN_005930A0, and bare-code xrefs at FUN_00567162 + FUN_005AE128). These
-  are likely AI proximity queries (NavManager paths) or script-driven detection. The
-  79,605 calls/session figure represents the SUM of all caller paths; a trace replay
-  attributing calls per-caller would let us partition the count. **Promotion path**:
-  full xref enumeration + call-frequency partition.
+- **OQ-A** — The meaning of the collision-node multiplier at `+0x98` and its 1.2 threshold. It is
+  definitively not a timer (C5), but what *sets* it, and why exceeding 1.2 short-circuits the
+  geometric test, is unresolved. **Promotion path**: cross-reference all writers of `+0x98` on the
+  collision-data node.
+- **OQ-B** — The class of the object at `torpedo+0x18` that receives the vtable+0x50 destruction
+  call (C13).
+- **OQ-C** — Re-anchor the constants table addresses in Ghidra (C16), or drop the address column.
 
-- **OQ2** — Detailed semantics of `0x008E5F58` vs `0x008E5F59`: which SWIG setter writes
-  which byte? The doc lists `ProximityManager_SetPlayerCollisionsEnabled` (0x00920074) but
-  hasn't yet been traced to confirm whether it touches the client byte, the host byte, or
-  both. Settings byte 1 in opcode 0x00 confirms the HOST byte is network-synced — but the
-  policy boundary (when is the client byte toggled? by whom?) needs an xref dig on the
-  SWIG entry point. **Promotion path**: trace SWIG `SetPlayerCollisionsEnabled` callers
-  through Python boot to identify which side flips which byte.
+*(The prior doc's OQ1 — caller breadth of `FUN_005671D0` — is closed by C1: it has many callers
+because it is a general proximity query, not a collision-pipeline stage. Its OQ2 — which byte the
+SWIG setter writes — is closed by C3.)*
 
 ## Related Documents
 
-- [collision-effect-protocol.md](../protocol/collision-effect-protocol.md) -- Network protocol for opcode 0x15 (CollisionEffect); the wire-side of this detection system
-- [tgobjptrevent-class.md](../protocol/tgobjptrevent-class.md) -- TGObjPtrEvent (factory 0x010C) class layout; what wraps event-code 0x00800050 on the wire
-- [damage-system.md](damage-system.md) -- Damage pipeline (collision -> hull/subsystem damage); shares the 5 constants used in DoDamage_CollisionContacts
-- [collision-shield-interaction.md](collision-shield-interaction.md) -- Sibling leaf: shield-side absorption math (directional, two-step damage)
-- [collision-rate-limiting.md](collision-rate-limiting.md) -- Sibling leaf: ship+0xEC rate-limit enable flag (separate from the per-object cooldown timer)
-- [cut-content-analysis.md](../analysis/cut-content-analysis.md) -- Collision mesh voxelizer (cut debug tool)
+- [collision-shield-interaction.md](collision-shield-interaction.md) — what happens after detection: subsystem damage distribution
+- [collision-rate-limiting.md](collision-rate-limiting.md) — the per-pair cooldown gate (a genuine timer, unlike the `+0x98` field)
+- [collision-effect-protocol.md](../protocol/collision-effect-protocol.md) — opcode 0x15 wire format
+- [tgobjptrevent-class.md](../protocol/tgobjptrevent-class.md) — the event class that wraps collision events
+- [damage-system.md](damage-system.md) — **needs review**: its collision-damage section inherits the cosmetic/HP confusion corrected here (C14)

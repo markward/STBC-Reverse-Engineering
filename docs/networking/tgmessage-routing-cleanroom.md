@@ -38,7 +38,7 @@ evidence:
     completeness: high
     confidence: high
     note: "Cross-anchored via docs/protocol/tgmessage-routing.md row #10. OpenBC implementers MUST NOT relay 0x06 or 0x0D — doing so produces duplicate event delivery (the OpenBC parity bug)."
-  - claim: "Opcodes 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x1B all route to GenericEventForward, which performs the per-handler relay: vtable[6] Clone of the message, FUN_006A2FC0 lookup of the `Forward` group, and TGWinsockNetwork_SendToGroup_Iterate to fan-out. Relay is gated on `DAT_0097FA8A` (g_IsMultiplayer) AND `DAT_0097FA78` (TGWinsockNetwork singleton) being non-null."
+  - claim: "Opcodes 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x1B all route to GenericEventForward, which performs the per-handler relay: vtable[6] Clone of the message, FUN_006A2FC0 lookup of the `Forward` group, and TGWinsockNetwork_SendToGroup_Iterate to fan-out. Relay is gated on `DAT_0097FA8A` (**IsHost** — 1 = host or single-player, 0 = client) AND `DAT_0097FA78` (TGWinsockNetwork singleton) being non-null."
     address: 0x0069FDA0
     function: GenericEventForward
     completeness: high
@@ -55,7 +55,7 @@ evidence:
     function: TGWinsockNetwork_SendToGroup_Iterate
     completeness: high
     confidence: high
-  - claim: "MultiplayerGame_Ctor creates BOTH the `NoMe` group (used by Python) AND the `Forward` group (used by the per-handler C++ relay). NOT Python. Group construction is gated on `DAT_0097FA8A` (g_IsMultiplayer) AND `DAT_0097FA78` (TGWinsockNetwork singleton) being non-zero."
+  - claim: "MultiplayerGame_Ctor creates BOTH the `NoMe` group (used by Python) AND the `Forward` group (used by the per-handler C++ relay). NOT Python. Group construction is gated on `DAT_0097FA8A` (**IsHost** — 1 = host or single-player, 0 = client) AND `DAT_0097FA78` (TGWinsockNetwork singleton) being non-zero."
     address: 0x0069E590
     function: MultiplayerGame_Ctor
     completeness: 5.39
@@ -386,12 +386,59 @@ from [docs/protocol/tgmessage-routing.md](../protocol/tgmessage-routing.md):
 | 0x29 | Explosion | **Catch-up only (S→C)** [Pass 1 refinement 2026-05-29] | `FUN_00595C60` emits ONLY from `RequestObjHandler @ 0x006A02A0` and `NewPlayerInGameHandler @ 0x006A1E70`; NOT per-tick combat |
 | 0x2A | NewPlayerInGame | **LOCAL-ONLY** | Triggers join handshake locally |
 
-**Implementation rule for OpenBC:** Implement relay **inside each handler**, after the
-local effect, gated on `is_multiplayer && transport_up`. Do **NOT** implement a single
-transport-level relay that fires on receive — that produces duplicate delivery on the 10+
-local-only opcodes listed above. The `Forward` group's member list is maintained as "all
-peers except the original sender", so a single SendToGroup call produces a clean
-"to other clients" fan-out without manual sender-exclusion.
+> [!CAUTION]
+> **Two corrections, 2026-07-14 — the previous version of this rule EXPORTED TWO BUGS to OpenBC.**
+> Both are fixed in the rule below; both were verified against `FUN_0069FDA0`
+> (`09_multiplayer_game.c:7208-7232`).
+>
+> 1. **The relay gate was `is_multiplayer`. It is `is_host`.** (`DAT_0097FA8A` is **IsHost**, not
+>    "IsMultiplayer".) An OpenBC built to the old rule would have **every client relay** Forward-group
+>    traffic straight back at the host.
+> 2. **"The Forward group excludes the sender, so no manual exclusion is needed" was FALSE** — and this
+>    one is not a flag error, just a wrong reading. The group holds **all peers, including the sender**;
+>    the handler excludes the sender **itself, per message**. An OpenBC built to the old rule would
+>    **echo every relayed message back to its originator**.
+
+**Implementation rule for OpenBC:**
+
+Implement relay **inside each handler**, gated on **`is_host && transport_up`**. **A client MUST NOT
+relay.** Do **NOT** implement a single transport-level relay that fires on receive — that produces
+duplicate delivery on the 10+ local-only opcodes listed above.
+
+**Ordering matters, and it is the reverse of what you would guess:** the relay runs **before** the
+local apply, and the local apply is skipped when the message came from you:
+
+```c
+void GenericEventForward(MultiplayerGame *this, TGMessage *msg, uint32_t event_code_override) {
+    if (!g_pNetwork) return;                          // DAT_0097FA78 — the real "am I networked" gate
+
+    if (g_bIsHost) {                                  // DAT_0097FA8A — HOST ONLY
+        TGMessage *clone = msg->vtable[6](msg);       // Clone
+        TGGroup  *fwd    = FindGroup("Forward");      // FUN_006A2FC0
+        int idx = fwd->members.Find(msg->senderId);   // FUN_006A2F10
+        bool wasMember = (idx >= 0);
+        if (wasMember) fwd->members.RemoveAt(idx);    // FUN_006A2E60 — TRANSIENT exclusion
+        SendToGroup(fwd, clone);                      // FUN_006B4EC0
+        if (wasMember) fwd->members.Add(msg->senderId); // FUN_006A2D90 — restore
+    }
+
+    if (msg->senderId != g_pNetwork->localId) {       // sender != SELF (NOT "!= host")
+        TGEvent *evt = TGFactory_Deserialize(msg->payload + 1, msg->size - 1);
+        if (event_code_override) evt->event_code = event_code_override;
+        DispatchLocalEvent(evt);                      // FUN_006DA300
+    }
+}
+```
+
+The `"Forward"` group contains **all peers, including the sender**. A clean-room implementation must
+reproduce the **per-message remove → SendToGroup → re-add**. Treating the group as a static
+"everyone but the sender" set is wrong and will echo the message back to whoever sent it.
+
+Note also that the `"NoMe"` and `"Forward"` groups are **constructed only on the host**
+(`MultiplayerGame_Ctor` `0x0069E590`, inside an `IsHost` gate). A client's group table is empty, so
+`SendTGMessageToGroup` on a client returns not-found (`0x10`) and silently sends nothing — which is
+*why* the client egress path (`MultiplayerGame::SendEventMessage`, `0x006A17C0`) unicasts to the host
+peer instead of using a group.
 
 ### Python-Level Relay (Selective)
 

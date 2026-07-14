@@ -4,7 +4,7 @@
 title: Cloaking Device State Machine — Complete Reverse Engineering
 type: reference + explanation
 audience: re-engineer
-validated: 2026-05-28
+validated: 2026-07-13
 methodology: FUNCTION_DOC_WORKFLOW_V5
 binary:
   name: stbc.exe
@@ -12,140 +12,113 @@ binary:
   base: 0x00400000
 status: partial
 evidence:
-  - claim: "ship+0x2DC = CloakingSubsystem* (named slot, populated by Ship__SetupProperties)"
+  - claim: "CloakingSubsystem is 0xBC bytes; PoweredSubsystem base occupies 0x00-0xA7; cloak's own fields are 0xA8-0xBB"
+    address: 0x0055E400
+    function: CloakingSubsystem_ScalarDeletingDtor
+    confidence: high
+    note: "Allocation size confirmed at both the ship-setup allocation site and the scalar-deleting destructor's operator delete size. Sensor (0xCC) and ShieldGenerator (0x15C) differ."
+  - claim: "ship+0x2DC = CloakingSubsystem*, ship+0x2C0 = ShieldGenerator*, ship+0x2C8 = SensorSubsystem* (all populated by the ship subsystem-setup switch, property class IDs 0x813A / 0x8137 / 0x8139)"
     address: 0x005B3FB0
     function: Ship__SetupProperties
     confidence: high
-    note: "Cross-anchored with stateupdate-subsystem-wire-format.md and tg-hierarchy-vtables.md."
-  - claim: "CloakingSubsystem object layout: +0x9C isOn (byte, PoweredSubsystem inherited), +0xAC isFullyCloaked (byte), +0xAD tryingToCloak (byte), +0xB0 state (int, 0/2/3/5 active, 1/4 ghost), +0xB4 timer (float)"
+  - claim: "CloakingSubsystem ctor at 0x0055E2B0 installs vtable 0x00892C04, chains to PoweredSubsystem base ctor 0x00562240 (vtable 0x00892D98), zeros exactly +0xA8/+0xAC/+0xAD/+0xB0/+0xB4, and overrides the inherited power-curve selector at +0xA0 to 2"
     address: 0x0055E2B0
     function: CloakingSubsystem_Ctor
     confidence: high
-    note: "C4 META-CASCADE REV 2 (2026-05-28): ctor address corrected from 0x00566D10 to 0x0055E2B0 per sensor/hull RE. 0x00566D10 is SensorSubsystem_Ctor. All 5 field offsets remain cross-checked across ctor zero-inits, tick fn, StopCloaking, StateUpdate writer, and ShipClass::IsCloaked."
-  - claim: "CloakingSubsystem vtable at 0x00892C04; parent vtable 0x00892D98 (PoweredSubsystem)"
-    address: 0x00892C04
+    note: "2026-07-13 audit: the previous revision's ctor description (zeroing +0xB8/+0xBC/+0xC4/+0xC8 and setting +0xC0=2) was SensorSubsystem_Ctor's body, left behind by the rev-2 identity fix. Those offsets do not exist on a 0xBC-byte object."
+  - claim: "CloakingSubsystem destructors: 0x0055E430 (base, restores vtable, releases the refcounted effect object at +0xA8, chains to PoweredSubsystem dtor 0x00562380) and 0x0055E400 (scalar deleting, frees 0xBC bytes)"
+    address: 0x0055E430
+    function: CloakingSubsystem_Dtor
     confidence: high
-    note: "C4 META-CASCADE REV 2 (2026-05-28): vtable corrected from 0x00892EAC to 0x00892C04 per sensor/hull RE. 0x00892EAC is SensorSubsystem vtable. Parent ctor FUN_00562240 confirmed via PTR_FUN_00892d98 install in genuine CloakingSubsystem ctor body at 0x0055E2B0."
-  - claim: "ship+0x2C0 = ShieldGenerator* (cross-anchored from shield-system.md and power-system.md C1 slot table)"
-    address: 0x005B3FB0
-    function: Ship__SetupProperties
-    confidence: high
-  - claim: "CloakingSubsystem_Ctor at 0x0055E2B0 sets vtable 0x00892C04, calls FUN_00562240 (PoweredSubsystem base ctor), zeros +0xAC/+0xB0/+0xB4/+0xB8/+0xBC/+0xA8/+0xC4/+0xC8, sets +0xC0=2, delegates state-machine init to FUN_0055F930"
-    address: 0x0055E2B0
-    function: CloakingSubsystem_Ctor
-    confidence: high
-    note: "C4 META-CASCADE REV 2 (2026-05-28): genuine CloakingSubsystem_Ctor located at 0x0055E2B0 with vtable 0x00892C04 per sensor/hull RE. Prior rev 1 claim that 0x00566D10 was the cloak ctor (mis-renamed in Ghidra as SensorSubsystem_Ctor) was wrong — 0x00566D10 IS SensorSubsystem_Ctor. Ghidra plates corrected via Block 2 B follow-up."
-  - claim: "CloakingSubsystem::Update tick fn at FUN_0055E500 reads +0xB0 (state) and +0xB4 (timer); state 2 counts timer UP, state 5 counts DOWN; energy failure at state 3 triggers force-decloak via efficiency (+0x94) < DAT_0088D4EC"
+    note: "2026-07-13 audit: corrects the prior claim of 0x00566E50, which is SensorSubsystem's dtor (it frees a linked list hanging off +0xBC — an offset the cloak object does not have)."
+  - claim: "Tick FUN_0055E500 drives the timer (state 2 counts up, state 5 counts down, progress = timer / CloakTime), retries cloak engagement every frame while tryingToCloak is set, and force-decloaks at state 3 when efficiency (+0x94) drops below 0.8"
     address: 0x0055E500
     function: CloakingSubsystem_Update
     confidence: high
-  - claim: "BeginCloak path of FUN_0055F110 posts event 0x00800077 (ET_CLOAK_BEGINNING) at 0x0055F275 — sole xref for that event"
-    address: 0x0055F275
-    function: BeginCloaking
+    note: "The 0.8 threshold is an inlined literal. The symbol DAT_0088D4EC cited by the prior revision does not exist anywhere in the decompiled corpus."
+  - claim: "Energy-failure decloak issues two BeginDecloak calls (StopCloaking already begins a decloak, then the tick falls through and begins another) — ET_DECLOAK_BEGINNING is posted twice and the Uncloak sound restarts"
+    address: 0x0055E500
+    function: CloakingSubsystem_Update
     confidence: high
-    note: "C2 — corrects prior doc's missing-from-table 0x00800077 event."
-  - claim: "InstantCloak at FUN_0055F538 posts event 0x00800078 (ET_CLOAK_COMPLETED)"
-    address: 0x0055F538
-    function: InstantCloak
+    note: "2026-07-13 audit: previously undocumented shipped quirk."
+  - claim: "FUN_0055F110 is the shared Begin(De)Cloak entry: param==1 cloaks (early-returns with no state change when the power check FUN_0056C350 refuses), anything else decloaks"
+    address: 0x0055F110
+    function: CloakingSubsystem_BeginTransition
     confidence: high
-    note: "C2 — corrects prior doc's labeling of 0x00800078 as ET_CLOAK_BEGINNING."
-  - claim: "CloakComplete at FUN_0055F725 posts event 0x00800078 (ET_CLOAK_COMPLETED) when state transitions 2->3"
-    address: 0x0055F725
-    function: CloakComplete
+  - claim: "0x0055F538 and 0x0055F725 are interior instruction addresses, not functions: 0x0055F538 is the ET_CLOAK_COMPLETED post site inside InstantCloak (FUN_0055F3E0); 0x0055F725 is the same post site inside CloakComplete (FUN_0055F6D0)"
+    address: 0x0055F3E0
+    function: CloakingSubsystem_InstantCloak
     confidence: high
-    note: "C2."
-  - claim: "StopCloaking at 0x0055F393 checks isFullyCloaked at +0xAC (NOT tryingToCloak at +0xAD); semantic meaning correct (force decloak if mid-cloak or fully cloaked), field label was wrong"
-    address: 0x0055F393
-    function: CloakingSubsystem_StopCloaking
-    confidence: high
-    note: "C1 — full disasm: CMP byte ptr [ESI + 0xAC],0x1 / JNZ 0055f3a5; then MOV byte ptr [ESI + 0xAD],0x0 clears tryingToCloak AFTER."
-  - claim: "SetupCloakEffect at FUN_0055E6B0 calls FUN_00593270 (scene-graph mutation — same fn used to disable shield rendering), InitCloakProperties FUN_0055E840, and allocates +0x148-byte NiNode at +0xA8 (via FUN_00718CB0 + FUN_007F3FC0) if player ship's effectNode is NULL"
-    address: 0x0055E6B0
-    function: SetupCloakEffect
-    confidence: high
-    note: "Clar2 — role description correct in prior doc but understated. Function does scene-graph mutation, not just property setup."
-  - claim: "DAT_008E4E1C = CloakTime default = 5.0f (raw bytes 00 00 A0 40 at 0x008E4E1C, IEEE 0x40A00000)"
-    address: 0x008E4E1C
-    confidence: high
-    note: "C3 — corrects prior doc's claim that default could not be statically determined. OpenBC clean-room spec uses 3.0s — needs cascade update."
-  - claim: "DAT_008E4E20 = ShieldDelay default = 1.0f (raw bytes 00 00 80 3F at 0x008E4E20, IEEE 0x3F800000)"
-    address: 0x008E4E20
-    confidence: high
-    note: "C3 — corrects prior doc's claim that default could not be statically determined."
-  - claim: "DAT_0088D4EC = energy-efficiency threshold for state-3 auto-decloak (float)"
-    address: 0x0088D4EC
-    confidence: high
-  - claim: "DAT_0088C5AC = shimmer alpha threshold (UpdateNodeAlpha)"
-    address: 0x0088C5AC
-    confidence: high
-  - claim: "DAT_00892C94 = random scale factor (UpdateNodeAlpha)"
-    address: 0x00892C94
-    confidence: high
-  - claim: "DAT_00892C90 = decloak scale factor (UpdateNodeAlpha)"
-    address: 0x00892C90
-    confidence: high
-  - claim: "DAT_0088CB58 = alpha offset (UpdateNodeAlpha)"
-    address: 0x0088CB58
-    confidence: high
-  - claim: "DAT_0088BA90 = alpha scale (UpdateVisibility writes effectNode+0x120)"
-    address: 0x0088BA90
-    confidence: high
-  - claim: "Event ID 0x00800077 = ET_CLOAK_BEGINNING; string at 0x009106B4"
-    address: 0x009106B4
-    confidence: high
-    note: "C2 — added this pass. Sole posting at 0x0055F275 (BeginCloak)."
-  - claim: "Event ID 0x00800078 = ET_CLOAK_COMPLETED; string at 0x009106A0"
-    address: 0x009106A0
-    confidence: high
-    note: "C2 — corrects prior doc's ET_CLOAK_BEGINNING label. Posted at FUN_0055F538 (InstantCloak), FUN_0055F725 (CloakComplete), FUN_00489470, FUN_00489570, FUN_00537BE0."
-  - claim: "Event ID 0x00800079 = ET_DECLOAK_BEGINNING; posted in FUN_0055F110 decloak path"
+    note: "2026-07-13 audit: the prior revision's evidence block listed both as function addresses."
+  - claim: "Event 0x00800077 = ET_CLOAK_BEGINNING, posted only from the cloak path of FUN_0055F110; no C++ handler is registered for it"
     address: 0x0055F110
     confidence: high
-  - claim: "Event ID 0x0080007A = ET_DECLOAK_COMPLETED; posted at FUN_0055F7F0 and FUN_0055F560"
-    address: 0x0055F7F0
+  - claim: "Event 0x00800078 = ET_CLOAK_COMPLETED, posted from CloakComplete (FUN_0055F6D0) and InstantCloak (FUN_0055F3E0); consumed by STTargetMenu::ObjectCloaked and the AI's target-gone handlers (0x00489470 / 0x00489570)"
+    address: 0x0055F6D0
     confidence: high
-    note: "FUN_0055F7F0 = CloakDisengageRestoreShield, cross-anchored from power-system.md."
-  - claim: "Event ID 0x0080007B = shield re-enable delayed event; posted at FUN_0055F110 cloak path + FUN_0055F7F0 + FUN_0055F3E0"
-    address: 0x0055F7F0
+  - claim: "Event 0x0080007B = ET_SHIELDS_SET_STATE, a bool-payload event targeted at the ShieldGenerator; sole registered handler is ShieldClass::HandleSetShieldState"
+    address: 0x0055F110
     confidence: high
-  - claim: "Event ID 0x008000E3 = ET_START_CLOAKING (subsystem-side handler registered at 0x0055E4D0, PUSH 0x8000e3)"
+    note: "2026-07-13 audit: prior revision called this an unnamed 'shield visibility delayed event'. The bool lives in the event's flag word; the cloak paths clear it (shields off) and the decloak path sets it (shields on) — the two idioms the prior doc reported as 'flag 0xFEFF' and 'flag |= 0x01' are the same bit written to opposite values."
+  - claim: "DecloakComplete restores the shield generator's POWER MULTIPLIER (+0x90) to 1.0 via PoweredSubsystem::SetPowerMultiplier (FUN_00562430) when it has fallen to <= 0 — it does not touch shield HP"
+    address: 0x0055F7F0
+    function: CloakingSubsystem_DecloakComplete
+    confidence: high
+    note: "2026-07-13 audit: corrects the prior revision's 'resets shield HP to 1.0' claim. No cloak function writes the shield HP array."
+  - claim: "0x008000E2/0x008000E4 are the MultiplayerGame-side NOTIFY events (outbound relay, become opcodes 0x0E/0x0F); 0x008000E3/0x008000E5 are the inbound subsystem commands"
+    address: 0x0069E590
+    confidence: high
+  - claim: "The real inbound network handlers are CloakingSubsystem::StartCloakingHandler (FUN_0055F9D0) and StopCloakingHandler (FUN_0055FA00). They set +0xAD and call FUN_0055F110 directly, bypassing StartCloaking/StopCloaking, bracketed by an echo-suppression guard at +0xB8"
+    address: 0x0055F9D0
+    confidence: high
+    note: "2026-07-13 audit: the prior revision attributed this role to FUN_00549A50, which is actually TacWeaponsCtrl::HandleCloakToggle (a tactical-console UI handler bound to event 0x008000B0)."
+  - claim: "Handler registration is a two-stage pair: FUN_0055E4A0 binds handler names to functions; FUN_0055E4D0 binds event IDs 0x008000E3/0x008000E5 to those names on the CloakingSubsystem class registry"
     address: 0x0055E4D0
     confidence: high
-  - claim: "Event ID 0x008000E5 = ET_STOP_CLOAKING (subsystem-side handler registered at 0x0055E4E9, PUSH 0x8000e5)"
-    address: 0x0055E4E9
-    confidence: high
-  - claim: "Event ID 0x008000E2 = ET_START_CLOAKING (MultiplayerGame side, registered in MultiplayerGame_Ctor)"
-    address: 0x0069E590
-    confidence: high
-  - claim: "Event ID 0x008000E4 = ET_STOP_CLOAKING (MultiplayerGame side)"
-    address: 0x0069E590
-    confidence: high
-  - claim: "String \"Cloak\" at 0x008E42C8 (cloak sound effect ID, byte-confirmed)"
-    address: 0x008E42C8
-    confidence: high
-    note: "Clar3."
-  - claim: "String \"Uncloak\" at 0x008E4EB8 (decloak sound effect ID, byte-confirmed)"
-    address: 0x008E4EB8
-    confidence: high
-    note: "Clar3."
-  - claim: "StateUpdate writer FUN_005B17F0 reads ship+0x2DC (cloak), then cloak+0x9C (isOn); compares to tracker+0x2E (lastCloakState); sets dirty flag 0x40 on change"
+  - claim: "StateUpdate flag 0x40 replicates the PoweredSubsystem isOn byte (+0x9C) as a single packed bit, tracked against tracker+0x2E; the reader consumes the bit BEFORE its NULL check on ship+0x2DC, so the stream never desyncs on cloakless ships"
     address: 0x005B17F0
-    function: StateUpdate_Write
+    function: Ship_WriteStateUpdate
     confidence: high
-    note: "Wire emits 1-bit WriteBool_Bit of cloak's isOn at 0x005B1E6A-0x005B1E73 (CALL 0x006CF770)."
-  - claim: "StateUpdate reader FUN_005B21C0 — if (0x40 & flags && ship+0x2DC != 0), reads bit; bit=0 -> StopCloaking (FUN_0055F380); bit=1 -> StartCloaking (FUN_0055F360)"
-    address: 0x005B21C0
-    function: StateUpdate_Read
-    confidence: medium
-    note: "OQ2 — functional path verified; exact byte address 0x005B2660 cited in prior doc not pinned to a specific instruction."
-  - claim: "ShipClass::IsCloaked at 0x005AC450 reads ship+0x2DC; if NULL returns 0; else returns *(char*)(cloak+0xAC) == 1 (isFullyCloaked byte). Returns true ONLY during state==3 (CLOAKED), not during transitions."
+  - claim: "A SECOND replication channel exists: CloakingSubsystem::WriteState (FUN_0055F970) / ReadState (FUN_0055F9A0) participate in the StateUpdate flag-0x20 subsystem round-robin and replicate tryingToCloak (+0xAD) as a raw byte with no state-machine kick"
+    address: 0x0055F970
+    confidence: high
+    note: "2026-07-13 audit: entirely absent from the prior revision."
+  - claim: "ShipClass::IsCloaked at 0x005AC450 reads ship+0x2DC and returns (cloak+0xAC == 1) — true only in state 3, never during transitions"
     address: 0x005AC450
     function: ShipClass_IsCloaked
     confidence: high
-  - claim: "DeathWhileCloaked at FUN_0055F930 reads ship+0x9C (isOn). If non-zero: calls DisableSubsystem (FUN_00562630), then if state==3 || tryingToCloak(+0xAD)==1, runs StopCloaking + BeginDecloaking."
-    address: 0x0055F930
-    function: DeathWhileCloaked
+  - claim: "Cloak state is saved to savegames: CloakingSubsystem::WriteToStream (FUN_0055FA30) / ReadFromStream (FUN_0055FAA0) round-trip five fields — +0xAC, +0xAD, +0xB0, +0xB4, +0xB8"
+    address: 0x0055FA30
     confidence: high
+  - claim: "Weapon FIRING is not cloak-gated in C++; weapon TARGETING is — the sensor visibility predicate (0x005671D0) and the contact-list builder (0x00489910) both reject ships whose cloak+0xAC is set. ShipClass::CompleteStop (0x005B0780) force-decloaks"
+    address: 0x005671D0
+    confidence: high
+  - claim: "ET_CLOAKED_COLLISION = event 0x00800053. It IS posted, from the ShipClass collision-effect handler (FUN_005AFAD0), host-gated, on the branch where the colliding ship is fully cloaked. It has no C++ or Python consumer."
+    address: 0x005AFAD0
+    confidence: medium
+    note: "2026-07-13 audit: corrects the prior revision's 'exists in the string table but has 0 xrefs — dead content'. Producer is live; the event ID<->name binding rests on the App.py constant ordering (high) rather than a direct string xref."
+  - claim: "The visual-effect constants are inlined literals, not data symbols. Shimmer threshold 0.4; random scale 0.4/32767; decloak coefficients 1.4 / -0.4; player alpha floor 0.3; effect-node scale 1/3."
+    address: 0x0055EE10
+    function: CloakingSubsystem_ApplyCloakAlpha
+    confidence: high
+    note: "2026-07-13 audit: DAT_0088D4EC, DAT_0088C5AC, DAT_00892C94, DAT_00892C90, DAT_0088CB58, DAT_0088BA90, DAT_00888860 and DAT_00888B54 appear ZERO times in the decompiled corpus. 0x00892C90/0x00892C94 lie inside the CloakingSubsystem vtable body (which spans 0x00892C04 up to the next vtable at 0x00892C98) and cannot be floats at all."
+  - claim: "Cloak alpha is written as per-vertex colour alpha into the geometry data's colour array (bumping its revision counter), not via NiMaterialProperty. FUN_0055E840 exists to guarantee the colour array and the alpha/vertex-colour/shade properties are present first."
+    address: 0x0055EE10
+    confidence: high
+  - claim: "The player's own ship gets an alpha floor of 0.3 and an unconditional clamp; other ships get neither, and reach true alpha 0"
+    address: 0x0055EE10
+    confidence: high
+  - claim: "DAT_008E4E1C (CloakTime) and DAT_008E4E20 (ShieldDelay) are class-level globals shared by every ship, mutable at runtime from Python via CloakingSubsystem_SetCloakTime / SetShieldDelay. No shipped script calls either setter."
+    address: 0x008E4E1C
+    confidence: high
+  - claim: "CloakTime default = 5.0f, ShieldDelay default = 1.0f"
+    address: 0x008E4E1C
+    confidence: medium
+    note: "Provenance is a raw .rdata byte read (00 00 A0 40 / 00 00 80 3F) from a prior Ghidra pass. The decompiled corpus contains no initializers and cannot corroborate this; the 2026-07-13 audit could neither confirm nor refute it. Downgraded from high to medium pending an independent byte read."
+open_questions:
+  - "Vtable slots +0x7C and +0x80 (called by StartCloaking / StopCloaking, deliberately bypassed by the network handlers) are not in the decompiled corpus. Nothing in the corpus posts 0x008000E2 or 0x008000E4, which makes these slots the only plausible posters — and they are also Enable/Disable-shaped, which would explain how the isOn byte (and hence StateUpdate flag 0x40) comes to track cloak engagement at all. Needs a Ghidra vtable dump to close."
+  - "The MultiplayerGame send-side handlers LAB_006A18F0 / LAB_006A1900 are bare, unpromoted code. Their opcode assignment (0x0E / 0x0F) is positional inference from the surrounding thunk run; the wire payload is unread."
+  - "+0xB8 is written (0 then 1) by both network handlers and is serialised to savegames, but has no reader anywhere in the corpus. Presumed consumed by the +0x7C/+0x80 virtuals."
 companions:
   - docs/gameplay/power-system.md
   - docs/gameplay/shield-system.md
@@ -154,611 +127,611 @@ companions:
   - ../OpenBC/docs/cloaking-system.md
 ---
 
-> [!NOTE]
-> **2026-05-28 (revision 2) — C4 META-CASCADE REVERSAL.** The original C4 correction in this doc renamed the WRONG Ghidra function. Sensor/hull RE (see `.claude/agent-memory/game-archaeology-specialist/sensor-hull-subsystem-validation-20260528.md`) confirmed that **0x00566D10 IS the SensorSubsystem_Ctor** (vtable 0x00892EAC, "SensorSubsystem::Handle*" strings prove identity), and the **genuine CloakingSubsystem_Ctor lives at 0x0055E2B0** (vtable 0x00892C04, state-machine init via FUN_0055F930). The cloaking-cascade pass had mis-renamed 0x00566D10 in Ghidra; the Ghidra plates have since been corrected via the Block 2 B follow-up. All CloakingSubsystem_Ctor address claims in this doc are updated from 0x00566D10 -> 0x0055E2B0 and vtable from 0x00892EAC -> 0x00892C04 where applicable. The state machine, wire format, event IDs (C1/C2/C3) and field offsets remain v5-validated.
-
-> [!NOTE]
-> **v5 re-validation 2026-05-28 — 4 corrections (2 HIGH + 1 MED + 1 LOW) + 3 clarifications + 2 OQs**. Core state machine and wire format byte-confirmed. C1 HIGH: StopCloaking field at +0xAC (isFullyCloaked), NOT +0xAD (tryingToCloak); C2 HIGH: Event 0x00800078 is ET_CLOAK_COMPLETED not ET_CLOAK_BEGINNING (and 0x00800077 IS the missing ET_CLOAK_BEGINNING); **C3 MED: CloakTime default is 5.0f (NOT 3.0f) — OpenBC clean-room spec needs cascade update**; C4 LOW: ctor at 0x00566D10 mis-Ghidra-named as SensorSubsystem_Ctor (corrected separately).
+> [!IMPORTANT]
+> **2026-07-13 — full re-audit against `reference/decompiled/`.** The state machine, the field offsets, the wire flag and the event-ID corrections from the 2026-05-28 pass all survive. Almost everything *around* them did not. Nine substantive corrections:
 >
-> - **C1 (HIGH)**: StopCloaking at 0x0055F393 checks `isFullyCloaked` at `+0xAC`, NOT `tryingToCloak` at `+0xAD` as prior doc claimed. Disasm: `CMP byte ptr [ESI + 0xAC],0x1`. Semantic meaning correct ("force decloak if mid-cloak or fully cloaked"); only the field label was wrong.
-> - **C2 (HIGH)**: Event 0x00800078 was labeled `ET_CLOAK_BEGINNING` in the prior doc's Event IDs table. Binary truth: string at 0x009106A0 = `ET_CLOAK_COMPLETED`, and the missing 0x00800077 (string at 0x009106B4) IS the real `ET_CLOAK_BEGINNING`. Posted only at FUN_0055F275 (BeginCloak path).
-> - **C3 (MED)**: Default `CloakTime = 5.0f` (raw bytes `00 00 A0 40` at 0x008E4E1C) and `ShieldDelay = 1.0f` (raw bytes `00 00 80 3F` at 0x008E4E20) ARE statically determinable from .rdata. Prior doc said they could not be verified from static analysis. **OpenBC clean-room spec uses "3.0 seconds" — that's off by 67%. Cloak transition is 5 seconds in stock STBC.**
-> - **C4 (LOW) — REVERSED 2026-05-28 (rev 2)**: The original C4 correction renamed the wrong Ghidra function. Binary truth: **0x00566D10 IS SensorSubsystem_Ctor** (vtable 0x00892EAC), and **CloakingSubsystem_Ctor lives at 0x0055E2B0** (vtable 0x00892C04, state-machine init via FUN_0055F930). All CloakingSubsystem_Ctor address claims in this doc are updated accordingly. See the rev 2 NOTE block at the top. Reference: `.claude/agent-memory/game-archaeology-specialist/sensor-hull-subsystem-validation-20260528.md`.
+> 1. **The constructor description and the tail of the object-layout table were SensorSubsystem's**, left behind when the rev-2 pass fixed the class identity but did not re-derive the body. The object is **0xBC bytes** — offsets +0xBC, +0xC0, +0xC4, +0xC8 do not exist on it.
+> 2. **The destructor address was the sensor's.** The real ones are 0x0055E430 / 0x0055E400.
+> 3. **`FUN_00549A50` is not the network cloak handler.** It is `TacWeaponsCtrl::HandleCloakToggle`, the tactical-console UI toggle (event 0x008000B0). The real handlers are `FUN_0055F9D0` / `FUN_0055FA00`.
+> 4. **The entire visual-effect constants table was fabricated.** None of those DAT symbols exist; three of the addresses point into the cloak vtable.
+> 5. **DecloakComplete restores the shield generator's power multiplier, not its HP.**
+> 6. **Event 0x0080007B has a name and a handler**: ET_SHIELDS_SET_STATE → `ShieldClass::HandleSetShieldState`.
+> 7. **ET_CLOAKED_COLLISION is live, not dead content** — it is posted, host-gated, on cloaked collisions. It simply has no consumer.
+> 8. **A second cloak replication channel exists** (subsystem WriteState under StateUpdate flag 0x20) that the doc never mentioned.
+> 9. **The energy-failure path decloaks twice.** Shipped quirk, now documented.
+>
+> Both open questions from the prior pass are closed (see Open Questions for the new ones).
 
 ---
 
-# Cloaking Device State Machine — Complete Reverse Engineering Analysis
+# Cloaking Device State Machine
 
 ## Overview
 
-The CloakingSubsystem is a PoweredSubsystem subclass that manages ship cloaking in STBC. It uses a state machine with a transition timer, interacts with shields through a delayed re-enable mechanism, and controls ship visibility through NiNode alpha manipulation.
+`CloakingSubsystem` is a `PoweredSubsystem` subclass that manages ship cloaking. It runs a
+four-state machine driven by a transition timer, takes the ship's shields down and brings them
+back through a delayed bool event, and hides the ship by driving **per-vertex colour alpha**
+through the scene graph — not by any material or visibility flag on the model itself.
 
-**Vtable**: `0x00892C04` (CloakingSubsystem) [v5-validated 2026-05-28 — meta-cascade rev 2; was previously 0x00892EAC which is actually SensorSubsystem]
-**Parent vtable**: `0x00892D98` (PoweredSubsystem, set by FUN_00562240) [v5-validated 2026-05-28]
-**Constructor**: `FUN_0055E2B0` [v5-validated 2026-05-28 — meta-cascade rev 2; was previously claimed at 0x00566D10 which is actually SensorSubsystem_Ctor — see C4 rev 2 below]
-**Destructor**: `FUN_00566E50` (scalar deleting) — pending rev 2 review (the dtor address may also have been mis-attributed by the cloaking-cascade pass)
+| | |
+|---|---|
+| **Vtable** | `0x00892C04` (body runs to just before the next vtable at `0x00892C98`) |
+| **Parent vtable** | `0x00892D98` (PoweredSubsystem, installed by `FUN_00562240`) |
+| **Constructor** | `FUN_0055E2B0` |
+| **Destructors** | `FUN_0055E430` (base) / `FUN_0055E400` (scalar deleting, frees 0xBC) |
+| **Instance size** | `0xBC` bytes |
+| **Ship slot** | `ship+0x2DC` |
 
-## Object Layout [v5-validated 2026-05-28]
+The three sibling subsystems this doc touches are easy to confuse, and the previous revision did:
 
-```
-Offset  Size  Type    Field                   Notes
-------  ----  ------  ----------------------  -----
-+0x00   4     ptr     vtable                  -> 0x00892C04  (meta-cascade rev 2; was 0x00892EAC which is SensorSubsystem)
-...           ...     (inherited from PoweredSubsystem via FUN_00562240 -> FUN_0056b970)
-+0x18   4     ptr     subsystem property      (inherited)
-+0x34   4     float   maxPower                (inherited, used in energy check FUN_0056c350)
-+0x3C   4     float   maxCondition(?)         (inherited)
-+0x40   4     ptr     ownerShip               Ship* that owns this subsystem
-+0x88   4     float   currentPowerDraw        (inherited, managed by FUN_00562470)
-+0x8C   4     float   actualPower             (inherited)
-+0x90   4     float   powerMultiplier         Init to 1.0f (inherited)
-+0x94   4     float   efficiency              ratio = actualPower/maxPower (inherited)
-+0x98   4     float   conditionRatio          (inherited)
-+0x9C   1     byte    isOn                    PoweredSubsystem::IsOn (Enable/Disable toggle)
-+0xA0   4     int     powerMode               0/1/2 (inherited)
-+0xA4   1     byte    isNetworkable           (inherited, controls MP event forwarding)
-+0xA8   4     ptr     cloakEffectNode         NiNode* for visual cloak effect
-+0xAC   1     byte    isFullyCloaked          Set to 1 when state reaches CLOAKED(3) [load-bearing for C1]
-+0xAD   1     byte    tryingToCloak           1=player wants cloak on, 0=wants off
-+0xB0   4     int     state                   State machine value (see below)
-+0xB4   4     float   timer                   Accumulates delta time during transitions
-+0xB8   4     ?       (unused, init 0)
-+0xBC   4     ?       (unused, init 0)
-+0xC0   4     int     (init 2)                Possibly render mode
-+0xC4   4     ?       (init 0)
-+0xC8   4     ?       (init 0)
-```
+| Class | Ship slot | Size | Ctor | Vtable |
+|---|---|---|---|---|
+| ShieldGenerator | `ship+0x2C0` | 0x15C | `FUN_0056A000` | — |
+| SensorSubsystem | `ship+0x2C8` | 0xCC | `FUN_00566D10` | `0x00892EAC` |
+| **CloakingSubsystem** | **`ship+0x2DC`** | **0xBC** | **`FUN_0055E2B0`** | **`0x00892C04`** |
 
-Ship stores the CloakingSubsystem pointer at **ship+0x2DC** [v5-validated 2026-05-28 — cross-anchored with stateupdate-subsystem-wire-format.md and tg-hierarchy-vtables.md].
+## Object Layout
 
-### C4 — Ghidra symbol for ctor mis-labeled [REVERSED 2026-05-28 (rev 2)]
+PoweredSubsystem occupies `0x00`–`0xA7`; the cloak's own fields are `0xA8`–`0xBB`.
 
-> [!IMPORTANT]
-> **C4 REV 2 — META-CASCADE REVERSAL.** The original C4 correction (rev 1) renamed the wrong Ghidra function. Sensor/hull RE confirmed:
->
-> - **0x00566D10 IS the SensorSubsystem_Ctor** (vtable 0x00892EAC; "SensorSubsystem::Handle*" debug strings prove identity)
-> - **Genuine CloakingSubsystem_Ctor lives at 0x0055E2B0** (vtable 0x00892C04, state-machine init via FUN_0055F930)
->
-> The cloaking-cascade pass had mis-renamed 0x00566D10 in Ghidra; the Ghidra plates were corrected via the Block 2 B follow-up. This doc's CloakingSubsystem_Ctor address claim has been updated from 0x00566D10 -> **0x0055E2B0** throughout (Vtable / Constructor lines above; Function Address Summary table below).
->
-> Genuine CloakingSubsystem ctor at 0x0055E2B0 (the actual constructor):
->
-> - Writes vtable `0x00892C04` (CloakingSubsystem — meta-cascade truth)
-> - Calls `FUN_00562240` (PoweredSubsystem base ctor, installs parent vtable `0x00892D98`)
-> - Zeros the cloak state fields (+0xAC, +0xB0, +0xB4, +0xB8, +0xBC, +0xA8, +0xC4, +0xC8)
-> - Sets +0xC0 = 2 (the "render mode?" field)
-> - State-machine init delegated to FUN_0055F930
->
-> Reference packet: `.claude/agent-memory/game-archaeology-specialist/sensor-hull-subsystem-validation-20260528.md`.
+### Cloak fields
 
-> [!NOTE]
-> **Original C4 text (rev 1, SUPERSEDED)** — Ghidra DB currently labels the function at 0x00566D10 as `SensorSubsystem_Ctor`. This is a pre-v5 annotation-script artifact. The function body matches CloakingSubsystem ctor exactly: writes vtable 0x00892EAC (CloakingSubsystem); calls FUN_00562240 (PoweredSubsystem base ctor, installs parent vtable 0x00892D98); zeros +0xAC, +0xB0, +0xB4, +0xB8, +0xBC, +0xA8, +0xC4, +0xC8; sets +0xC0 = 2 (the "render mode?" field). The doc's address claim (FUN_00566d10) is correct. Ghidra rename pending in a separate handoff (target: CloakingSubsystem_Ctor). **(rev 1 reasoning was wrong — both the Ghidra label AND the doc's address claim were wrong, see rev 2 IMPORTANT block above)**
+| Offset | Size | Field | Notes |
+|---|---|---|---|
+| +0xA8 | 4 | `effectObject` | Refcounted pointer to the 0x148-byte shimmer effect (an **NiDynamicEffect** subclass, *not* an NiNode). Allocated lazily, and **only for the local player's ship**. Released by the destructor. |
+| +0xAC | 1 | `isFullyCloaked` | Set on entry to state 3, cleared on entry to state 5. This is what `IsCloaked()` returns. |
+| +0xAD | 1 | `tryingToCloak` | Player/AI intent. The tick retries engagement every frame while this is set. |
+| +0xB0 | 4 | `state` | State machine value (see below). |
+| +0xB4 | 4 | `timer` | Transition progress in seconds. |
+| +0xB8 | 1 | `applyingRemoteChange` | **Not unused.** Held at 0 across a network-applied transition, restored to 1 afterwards. Serialised to savegames. Never read anywhere in the decompiled corpus — presumed consumed by the +0x7C/+0x80 virtuals (see Open Questions). |
 
-## State Machine [v5-validated 2026-05-28]
+The constructor zeros exactly `+0xA8`, `+0xAC`, `+0xAD`, `+0xB0`, `+0xB4`. It does **not**
+initialise `+0xB8`.
 
-### Active States (4 states, verified)
+### Inherited fields the cloak code actually uses
 
-| Value | Name        | Timer Behavior           | Entered From          | Exits To               |
-|-------|-------------|--------------------------|----------------------|-------------------------|
-| 0     | DECLOAKED   | timer irrelevant         | FUN_0055f7f0         | state 2 (via tick)      |
-| 2     | CLOAKING    | timer counts UP by dt    | FUN_0055f110(cloak)  | state 3 (timer full)    |
-| 3     | CLOAKED     | timer irrelevant         | FUN_0055f6d0         | state 5 (via tick)      |
-| 5     | DECLOAKING  | timer counts DOWN by dt  | FUN_0055f110(declk)  | state 0 (timer empty)   |
+| Offset | Field | Notes |
+|---|---|---|
+| +0x34 | operability threshold | Read by the power-availability check `FUN_0056C350`. Base ctor sets 1.0f. The prior revision's "maxPower" label is unsupported — nothing in the power path treats it as a maximum. |
+| +0x40 | `ownerShip` | The `Ship*`. |
+| +0x88 | power **granted** | Result of running the request through the curve selected by +0xA0. |
+| +0x8C | power **wanted** | Recomputed each parent tick. (The prior revision had these two reversed.) |
+| +0x90 | `powerMultiplier` | Restored on the shield generator by DecloakComplete. |
+| +0x94 | `efficiency` | `granted / wanted`. The auto-decloak threshold reads this. |
+| +0x9C | `isOn` | PoweredSubsystem enable byte. **Base ctor initialises it to 1, not 0.** Flipped only by `PoweredSubsystem::Enable` (0x00562560) / `Disable` (0x00562630). This — not any cloak field — is what StateUpdate flag 0x40 replicates. |
+| +0xA0 | power-curve selector | Base ctor sets 0; **the cloak ctor overrides it to 2**, selecting the third response curve in the parent tick. This is the write the prior revision reported as "+0xC0 = 2, possibly render mode". |
+| +0xA4 | `isNetworkable` | Gates the MP relay in Enable/Disable. |
 
-### Ghost States (never assigned, dead code)
+## State Machine
 
-States 1 and 4 are checked in `IsCloaking()` and `IsDecloaking()` SWIG wrappers and in
-the visibility function FUN_0055ee10, but are **never written** to `+0xB0` anywhere in the
-binary. They are vestiges of a planned 6-state design that was collapsed to 4 active states.
+### Active states
 
-- State 1: checked alongside state 2 in `IsCloaking` (returns true for 1 or 2)
-- State 4: checked alongside state 5 in `IsDecloaking` (returns true for 4 or 5)
+| Value | Name | Timer | Entered by | Leaves to |
+|---|---|---|---|---|
+| 0 | DECLOAKED | idle | `FUN_0055F7F0` | 2, via the tick |
+| 2 | CLOAKING | counts **up** by dt | `FUN_0055F110`(cloak) | 3, when progress reaches 1.0 |
+| 3 | CLOAKED | idle | `FUN_0055F6D0` | 5, via the tick |
+| 5 | DECLOAKING | counts **down** by dt | `FUN_0055F110`(decloak) | 0, when progress reaches 0.0 |
 
-### State Transition Diagram
+### Ghost states 1 and 4
+
+States 1 and 4 are read in three places — the `IsCloaking` / `IsDecloaking` SWIG accessors and
+the alpha function's formula selector — but are **never written** anywhere in the binary. They are
+vestiges of a planned six-state design. `IsCloaking` returns true for 1 or 2; `IsDecloaking` for 4
+or 5.
+
+### Transitions
 
 ```
-  StartCloaking()           timer reaches 1.0        StopCloaking()         timer reaches 0.0
-  FUN_0055f360         FUN_0055f6d0              FUN_0055f380          FUN_0055f7f0
-       |                     |                        |                     |
-  DECLOAKED(0) ---> CLOAKING(2) ---> CLOAKED(3) ---> DECLOAKING(5) ---> DECLOAKED(0)
-       ^                                                                    |
-       +--------------------------------------------------------------------+
-
-  Also: CLOAKED(3) ---> DECLOAKING(5) via energy failure (efficiency < threshold in tick)
+                  timer/CloakTime >= 1.0                     timer <= 0.0
+  DECLOAKED(0) ──────────────────────> CLOAKING(2) ──> CLOAKED(3) ──> DECLOAKING(5) ──> DECLOAKED(0)
+       ▲            tick, while                            │                                  │
+       │            tryingToCloak == 1                     │ efficiency < 0.8                 │
+       │                                                   └──────────────────────────────────┘
+       └───────────────────────────────────────────────────────────────────────────────────────
 ```
 
-## Transition Timer [v5-validated 2026-05-28]
+Two things about this diagram that the prior revision got wrong or omitted:
 
-**Global**: `DAT_008e4e1c` = **CloakTime = 5.0f** (default, settable via `CloakingSubsystem_SetCloakTime`)
-**Global**: `DAT_008e4e20` = **ShieldDelay = 1.0f** (default, settable via `CloakingSubsystem_SetShieldDelay`)
+- **Cloak engagement is a per-frame retry, not a one-shot.** If the power check refuses, the
+  Begin-cloak call returns having changed nothing at all — and the tick calls it again next frame,
+  and every frame after, for as long as `tryingToCloak` is set. That is the "cloak won't engage"
+  behaviour players see: it is not a failure, it is an indefinite retry.
+- **A decloak that starts mid-cloak preserves the timer.** The Begin-decloak path only resets the
+  timer to `CloakTime` when the ship was *not* already in state 2, so an aborted cloak unwinds from
+  wherever the animation had got to rather than snapping to full opacity first.
 
-Both are **class-level globals**, NOT per-instance fields. All cloaking devices in the game share the same CloakTime and ShieldDelay values.
+## Transition Timer
 
-### C3 — Default constants are statically determinable
+| Global | Meaning | Default |
+|---|---|---|
+| `DAT_008E4E1C` | **CloakTime** — full transition duration | 5.0f *(see caveat)* |
+| `DAT_008E4E20` | **ShieldDelay** — shield off/on lag | 1.0f *(see caveat)* |
 
-Prior doc said: "Default values: These are set from the .rdata section. Without runtime Python modification, both remain at their compiled-in defaults." — and then claimed in the OpenBC comparison that "transition time claim of '3.0 seconds' cannot be verified from static analysis alone".
+Both are **class-level globals shared by every ship in the game**, not per-instance fields and not
+hardpoint properties. The only writers are the SWIG static setters
+`CloakingSubsystem_SetCloakTime` (0x0061AD00) and `SetShieldDelay` (0x0061AD70), exposed to Python
+as module-level functions. **No shipped script calls either**, so the compiled-in defaults stand in
+stock play — but a mod calling `SetCloakTime` changes cloak duration *game-wide*, which is a
+wire-timing-relevant fact for any reimplementation.
 
-Binary truth from raw .rdata:
+> **Caveat on the defaults.** The 5.0f / 1.0f values come from a raw `.rdata` byte read in a prior
+> Ghidra pass. The decompiled corpus contains no initialisers and cannot corroborate them; the
+> 2026-07-13 audit could neither confirm nor refute. Confidence downgraded to **medium** pending an
+> independent byte read. What *is* confirmed is that they are globals and that Python can move them.
 
-| Address | Raw bytes | IEEE 754 | Field | Default |
-|---------|-----------|----------|-------|---------|
-| 0x008E4E1C | `00 00 A0 40` | 0x40A00000 | CloakTime | **5.0f** |
-| 0x008E4E20 | `00 00 80 3F` | 0x3F800000 | ShieldDelay | **1.0f** |
+## Tick — `FUN_0055E500`
 
-Both ARE statically determinable. `CloakingSubsystem_SetCloakTime` and `SetShieldDelay` SWIG wrappers allow Python overrides at runtime, but in the absence of Python override the cloak transition takes **5 seconds** and the shield re-enable delay is **1 second**.
+Per frame, in order:
 
-> **OpenBC clean-room cascade (2026-05-28)**: The OpenBC clean-room spec uses "3.0 seconds" for cloak transition. Binary truth: CloakTime = 5.0f at DAT_008E4E1C. OpenBC clean-room implementations should update to 5.0 seconds for stock parity.
+1. Run the parent (PoweredSubsystem) tick, which recomputes power wanted/granted/efficiency from
+   scratch.
+2. **If state 2**: add dt to the timer, divide by CloakTime, clamp at 1.0, and on reaching 1.0 call
+   CloakComplete. **If state 5**: subtract dt, clamp at 0.0, and on reaching 0.0 call
+   DecloakComplete. **Any other state**: skip straight to step 4 without touching the visuals.
+3. Push the resulting progress value into the alpha system.
+4. If `isOn` is clear, run the parent tick a *second* time and return. (The duplicate call is
+   wasted work rather than double power drain — the parent tick is a pure recompute — but it is
+   real, and it only happens while the subsystem is off.)
+5. **Retry**: if `tryingToCloak` is set and the state is outside the cloak chain {1,2,3}, begin a
+   cloak and return.
+6. **Release**: if `tryingToCloak` is clear and the state is inside the cloak chain, fall through to
+   a decloak.
+7. **Energy failure**: if the state is 3 and efficiency has dropped below **0.8**, call StopCloaking
+   and fall through to a decloak.
 
-### Tick Function: FUN_0055e500 [v5-validated 2026-05-28]
+### The double-decloak quirk
 
-```c
-// FUN_0055e500(this, deltaTime) -- CloakingSubsystem::Update
-void CloakingSubsystem_Update(CloakingSubsystem* this, float deltaTime)
-{
-    // Call parent tick (PoweredSubsystem::Update)
-    FUN_00562470(this, deltaTime);
+Step 7 calls StopCloaking — which, because `isFullyCloaked` is set, *itself* begins a decloak — and
+then falls through and begins a *second* one. The end state is identical (the second call sees
+state 5 and rewrites a timer that is already at CloakTime), but **`ET_DECLOAK_BEGINNING` is posted
+twice and the "Uncloak" sound restarts**. This looks like a genuine 2002 bug rather than intent;
+anything replaying stock event traces needs to expect the duplicate.
 
-    int state = this->state;  // +0xB0
+The `0.8` threshold is an **inlined literal**. The `DAT_0088D4EC` symbol the prior revision cited
+does not exist in the decompiled corpus.
 
-    if (state == 2) {  // CLOAKING
-        // Timer counts UP
-        this->timer += deltaTime;                    // +0xB4
-        float progress = this->timer / CloakTime;   // DAT_008e4e1c = 5.0f
+## Entry Points
 
-        if (progress >= 1.0f) {
-            progress = 1.0f;
-            CloakComplete(this);     // FUN_0055f6d0 -> state=3
-        }
-    }
-    else if (state == 5) {  // DECLOAKING
-        // Timer counts DOWN
-        this->timer -= deltaTime;                    // +0xB4
-        float progress = this->timer / CloakTime;
+| Address | Name | Behaviour |
+|---|---|---|
+| 0x0055F360 | `StartCloaking` | Calls vtable slot **+0x7C**, then sets `tryingToCloak`. The state change happens on the next tick. |
+| 0x0055F380 | `StopCloaking` | If state is 1 or 2 **or `isFullyCloaked` is set**, begins a decloak; then clears `tryingToCloak`; then calls vtable slot **+0x80**. |
+| 0x0055F110 | `BeginTransition(param)` | The shared engine. `param == 1` cloaks; anything else decloaks. |
+| 0x0055F3E0 | `InstantCloak` | Skips the timer entirely. |
+| 0x0055F560 | `InstantDecloak` | **Not actually instant** — see below. |
+| 0x0055F6D0 | `CloakComplete` | State → 3. |
+| 0x0055F7F0 | `DecloakComplete` | State → 0. |
+| 0x0055F930 | `ForceOff` | Powers the subsystem down and, if cloaked or trying to, tears the cloak down. Called from the ctor under a mode guard; otherwise reached virtually (the death/disable path). |
+| 0x0055F5F0 | `RefreshCloakVisual` | Recomputes alpha from the current timer. Used by model/set re-attach paths, not by the tick. |
 
-        if (progress <= 0.0f) {
-            progress = 0.0f;
-            DecloakComplete(this);   // FUN_0055f7f0 -> state=0
-        }
-    }
-    else {
-        goto check_intents;
-    }
+**The StopCloaking gate reads `isFullyCloaked` (+0xAC), not `tryingToCloak` (+0xAD)** — the prior
+pass's C1 correction is confirmed. `tryingToCloak` is cleared *afterwards* and never tested here.
+Semantically: "force a decloak if we are mid-cloak or already cloaked."
 
-    // Update visual transparency
-    UpdateVisibility(this, progress);   // FUN_0055e640
+### Begin-cloak, in order
 
-check_intents:
-    // Only if +0x9C (isOn) is true
-    if (!this->isOn) {
-        // Call parent tick again (energy recalculation)
-        FUN_00562470(this, deltaTime);
-        return;
-    }
+1. Ask the power system whether the device can run (`FUN_0056C350`, which recurses over child
+   subsystems). If it refuses, **return immediately having changed nothing** — no state, no timer,
+   no event.
+2. Build the animation-controller chain.
+3. If the ship has a shield generator, build an **ET_SHIELDS_SET_STATE (0x0080007B)** event carrying
+   a **false** payload, targeted at the generator, and chain it to fire **ShieldDelay seconds
+   behind** the cloak-begin event.
+4. Post **ET_CLOAK_BEGINNING (0x00800077)** at the ship.
+5. Run the chain.
+6. Zero the timer — **but only if the state is not already 5.**
+7. State → 2, then hand off to the visual/audio entry (`FUN_0055F660`), which sets up the cloak
+   effect and plays the "Cloak" sound.
 
-    state = this->state;
-    bool notInCloakChain = (state != 1 && state != 2 && state != 3);
-    bool inCloakChain = (state != 4 && state != 5 && state != 0);
-    // Note: effectively notInCloakChain = (state==0||state==4||state==5)
-    //                    inCloakChain = (state==1||state==2||state==3)
+The "Cloak" sound is played in `FUN_0055F660`, not in the transition function itself — the prior
+revision attributed it to the wrong function.
 
-    if (this->tryingToCloak == 1 && notInCloakChain) {
-        // Wants to cloak and not already cloaking
-        BeginCloaking(this, 1);    // FUN_0055f110(this, 1) -> state=2
-        return;
-    }
+### Begin-decloak, in order
 
-    if (this->tryingToCloak == 0 || !inCloakChain) {
-        if (state != 3) return;     // Not fully cloaked, nothing to do
-        if (this->efficiency >= ENERGY_THRESHOLD) return;  // DAT_0088d4ec
-        // Energy failure: force decloak
-        StopCloaking(this);    // FUN_0055f380
-    }
+1. Post **ET_DECLOAK_BEGINNING (0x00800079)** at the ship.
+2. If the state is not 2, set the timer to CloakTime (count down from full).
+3. State → 5, then hand off to `FUN_0055F770`, which clears `isFullyCloaked`, un-hides the model for
+   non-player ships, and plays the "Uncloak" sound.
 
-    BeginDecloaking(this, 0);  // FUN_0055f110(this, 0) -> state=5
-}
-```
+Note the decloak path does **not** consult the power system — you can always drop a cloak.
 
-### Key Transition Functions
+### CloakComplete
 
-#### FUN_0055f360 - StartCloaking (user-facing)
-Address: `0x0055f360`
-```c
-void CloakingSubsystem_StartCloaking(this) {
-    this->vtable[0x7C/4]();   // virtual call (likely base class StartCloaking hook)
-    this->tryingToCloak = 1;  // +0xAD = 1
-    // Actual state transition happens in next tick via check_intents
-}
-```
+Sets state 3 *first*, posts **ET_CLOAK_COMPLETED (0x00800078)**, hides the model, and sets
+`isFullyCloaked` *last*. The hide is **skipped for the local player's own ship** — your own hull
+stays rendered, and you see it through the shimmer alpha instead. (The prior revision presented the
+hide as unconditional.)
 
-#### FUN_0055f380 - StopCloaking (user-facing) [v5-validated 2026-05-28]
+### DecloakComplete
 
-### C1 — StopCloaking gate checks isFullyCloaked (+0xAC), not tryingToCloak (+0xAD)
+Sets state 0, posts **ET_DECLOAK_COMPLETED (0x0080007A)**, and then, if the ship has a shield
+generator:
 
-Address: `0x0055f380`
+- Schedules an **ET_SHIELDS_SET_STATE** event carrying **true**, timestamped at
+  `gameTime + ShieldDelay`.
+- If the generator's **power multiplier** (+0x90) has fallen to zero or below, restores it to 1.0
+  via `PoweredSubsystem::SetPowerMultiplier` (0x00562430), which also rescales the generator's
+  granted power proportionally.
 
-**Prior doc said**:
-```c
-if (this->state == 1 || this->state == 2 || this->tryingToCloak == 1) {
-    BeginDecloaking(this, 0);
-}
-```
+**This is not a shield-HP reset.** The prior revision read `+0x90` as HP; it is the power multiplier,
+and **no function in the cloak family writes shield HP anywhere.**
 
-**Binary truth at 0x0055F393**: `CMP byte ptr [ESI + 0xAC], 0x1` — that's **isFullyCloaked** (+0xAC), NOT tryingToCloak (+0xAD).
+Finally it tears down the cloak visual state.
 
-Disassembly:
+### The Instant variants
 
-```
-0055f383: MOV  EAX,dword ptr [ESI + 0xb0]   ; state
-0055f389: CMP  EAX,0x1                       ; ghost CLOAKING-1
-0055f38c: JZ   0055f39c
-0055f38e: CMP  EAX,0x2                       ; CLOAKING
-0055f391: JZ   0055f39c
-0055f393: CMP  byte ptr [ESI + 0xac],0x1     ; +0xAC = isFullyCloaked  <-- C1
-0055f39a: JNZ  0055f3a5
-0055f39c: PUSH 0                              ; call BeginDecloaking(this, 0)
-              CALL BeginDecloaking
-0055f3a5: MOV  byte ptr [ESI + 0xad],0x0     ; clear tryingToCloak AFTER
-```
+**`InstantCloak`** (0x0055F3E0) guards on not-already-cloaked, then does the whole thing at once:
+start, set up the effect, hide the model, fire the shield-off event with **zero delay** (not
+ShieldDelay), post ET_CLOAK_COMPLETED, state → 3, `isFullyCloaked` → 1. It **never posts
+ET_CLOAK_BEGINNING** — instant cloak skips that notification entirely.
 
-Corrected pseudocode:
+**`InstantDecloak`** (0x0055F560) is misnamed. It calls StopCloaking (which begins a *normal*
+timed decloak, state → 5, timer → CloakTime), then clears `isFullyCloaked`, un-hides the model, and
+posts ET_DECLOAK_COMPLETED immediately. Consequences worth knowing:
 
-```c
-void CloakingSubsystem_StopCloaking(this) {
-    if (this->state == 1 || this->state == 2 || this->isFullyCloaked == 1) {  // +0xAC
-        BeginDecloaking(this, 0);   // FUN_0055f110(this, 0)
-    }
-    this->tryingToCloak = 0;        // +0xAD = 0 (cleared AFTER decloak begin)
-    this->vtable[0x80/4]();         // virtual call (likely base class StopCloaking hook)
-}
-```
+- The ship is *marked* uncloaked and visible at once, but the state machine still runs a full
+  CloakTime-long decloak and calls DecloakComplete at the end of it.
+- **ET_DECLOAK_COMPLETED therefore fires twice** — once immediately, once ~CloakTime later.
+- **InstantDecloak does not itself restore shields.** They come back only via the DecloakComplete
+  tail, so shields stay down for roughly `CloakTime + ShieldDelay` after an "instant" decloak.
 
-Semantic meaning ("force decloak if state is in CLOAKING-progress OR we've already fully cloaked") was correct in prior doc — only the field label was wrong. Handles the case where StopCloaking arrives while cloak is mid-transition or already complete.
+## Events
 
-#### FUN_0055f110 - BeginCloaking/BeginDecloaking (internal) [v5-validated 2026-05-28]
-Address: `0x0055f110`
+| ID | Name | Posted by | Consumed by |
+|---|---|---|---|
+| 0x00800053 | `ET_CLOAKED_COLLISION` | ShipClass collision-effect handler (`FUN_005AFAD0`), host-authoritative branch only, when the colliding ship is fully cloaked | **Nobody.** No C++ handler, no script binding. |
+| 0x00800077 | `ET_CLOAK_BEGINNING` | Begin-cloak path only (sole poster) | **No C++ handler.** Python only: the bridge `PowerDisplay`, and two Maelstrom episode scripts. |
+| 0x00800078 | `ET_CLOAK_COMPLETED` | CloakComplete, InstantCloak | `STTargetMenu::ObjectCloaked`; the AI's target-gone handlers (0x00489470, 0x00489570). **This — not 0x77 — is what breaks an enemy target lock.** |
+| 0x00800079 | `ET_DECLOAK_BEGINNING` | Begin-decloak path | `OSTEventHandler::ObjectDecloaked` |
+| 0x0080007A | `ET_DECLOAK_COMPLETED` | DecloakComplete, InstantDecloak | `STTargetMenu::ObjectDecloaked` |
+| 0x0080007B | `ET_SHIELDS_SET_STATE` | Begin-cloak (payload false, delayed), InstantCloak (payload false, immediate), DecloakComplete (payload true, scheduled) | `ShieldClass::HandleSetShieldState` |
+| 0x0080006C | `ET_SUBSYSTEM_STATE_CHANGED` | PoweredSubsystem Enable/Disable | `PoweredSubsystem::StateChangedHandler`, weapons display |
+| 0x008000B0 | (tac-console cloak toggle) | Tactical console UI | `TacWeaponsCtrl::HandleCloakToggle` (`FUN_00549A50`) |
+| 0x008000E2 | `ET_START_CLOAKING_NOTIFY` | *unresolved — see Open Questions* | `MultiplayerGame::StartCloakingHandler` → wire opcode 0x0E |
+| 0x008000E3 | `ET_START_CLOAKING` | Inbound opcode 0x0E, via the generic event forwarder | `CloakingSubsystem::StartCloakingHandler` (`FUN_0055F9D0`) |
+| 0x008000E4 | `ET_STOP_CLOAKING_NOTIFY` | *unresolved* | `MultiplayerGame::StopCloakingHandler` → wire opcode 0x0F |
+| 0x008000E5 | `ET_STOP_CLOAKING` | Inbound opcode 0x0F | `CloakingSubsystem::StopCloakingHandler` (`FUN_0055FA00`) |
 
-When `param_1 == 1` (cloaking):
-1. Checks energy via FUN_0056c350 (recursive power check)
-2. If insufficient energy, returns without transition
-3. **Posts ET_CLOAK_BEGINNING event (0x00800077)** at 0x0055F275 (Clar1 — sole xref for this event)
-4. Creates NiTimeController animation sequences
-5. If ship has a shield subsystem (ship+0x2C0), creates a delayed shield-hide event with event 0x0080007B and delay = ShieldDelay (`_DAT_008e4e20`)
-6. Creates/starts a "Cloak" sound effect (string "Cloak" at 0x008e42c8 [v5-validated 2026-05-28])
-7. Sets state = 2 (CLOAKING), timer = 0
-8. Calls FUN_0055f660 -> state=2, plays "Cloak" animation on NiNode
+Two corrections to the prior revision's table are load-bearing:
 
-When `param_1 == 0` (decloaking):
-1. Posts ET_DECLOAK_BEGINNING event (0x00800079)
-2. If state != 2 (not mid-cloak), sets timer = CloakTime (to count down from max)
-3. Sets state = 5 (DECLOAKING)
-4. Calls FUN_0055f770 -> state=5, plays "Uncloak" animation (string "Uncloak" at 0x008e4eb8 [v5-validated 2026-05-28])
+- **0xE2/0xE4 and 0xE3/0xE5 are not the same events under different names.** The `_NOTIFY` pair is
+  the MultiplayerGame-side *outbound* relay (local intent → wire opcode); the bare pair is the
+  *inbound* command delivered to the subsystem. The prior table gave both pairs the same name.
+- **0x0080007B is `ET_SHIELDS_SET_STATE` and it carries a boolean.** The event class clears the bool
+  in its own constructor, so the cloak paths' explicit clear is redundant — which is why the prior
+  pass saw an unexplained "flag 0xFEFF" write and read it as a separate mechanism from the decloak
+  path's "flag |= 0x01". They are the same bit, written false and true.
 
-> **Clar1 — both directions of FUN_0055F110 post events**: prior doc documented only the decloak path's 0x00800079 post and missed the cloak path's 0x00800077 (ET_CLOAK_BEGINNING) post. Both directions now documented.
+### ET_CLOAK_BEGINNING has no consumer on a dedicated server
 
-#### FUN_0055f6d0 - CloakComplete (timer finished) [v5-validated 2026-05-28]
-Address: `0x0055f6d0` (entry); event post at FUN_0055F725
-```c
-void CloakComplete(this) {
-    this->state = 3;                // CLOAKED
-    // Post ET_CLOAK_COMPLETED event (0x00800078) at 0x0055F725  [C2]
-    this->isFullyCloaked = 1;       // +0xAC = 1
-    // Make ship invisible: ship->sceneNode->vtable[0x50](1)
-}
-```
-
-#### FUN_0055f7f0 - DecloakComplete (timer finished) [v5-validated 2026-05-28]
-Address: `0x0055f7f0` (also referred to as `CloakDisengageRestoreShield` — see [docs/gameplay/power-system.md](power-system.md) C4)
-```c
-void DecloakComplete(this) {
-    this->state = 0;                // DECLOAKED
-    // Post ET_DECLOAK_COMPLETED event (0x0080007A)
-
-    // If ship has shield subsystem (ship+0x2C0):
-    //   Create delayed event 0x0080007B at time = gameTime + ShieldDelay
-    //   This re-enables the shield visual (flag |= 0x01)
-    //   If shield HP <= 0, reset shield to 1.0 HP
-
-    RestoreNiNode(this);            // FUN_0055e800
-}
-```
-
-#### FUN_0055f538 - InstantCloak [v5-validated 2026-05-28]
-Address: `0x0055f538` — posts ET_CLOAK_COMPLETED (0x00800078) [C2]. Used by SWIG `InstantCloak` Python wrapper for spawn/test scenarios.
-
-## Event IDs [v5-validated 2026-05-28 — C2 applied]
-
-| ID           | Name                  | String addr | Fired When                          |
-|--------------|-----------------------|-------------|-------------------------------------|
-| 0x008000E2   | ET_START_CLOAKING (MultiplayerGame request) | — | MultiplayerGame_Ctor registers (different namespace; see Multiplayer Event Registration below) |
-| 0x008000E3   | ET_START_CLOAKING     | — | Network opcode 0x0E received (subsystem-side, registered at 0x0055E4D0) |
-| 0x008000E4   | ET_STOP_CLOAKING (MultiplayerGame request) | — | MultiplayerGame_Ctor registers |
-| 0x008000E5   | ET_STOP_CLOAKING      | — | Network opcode 0x0F received (subsystem-side, registered at 0x0055E4E9) |
-| **0x00800077** | **ET_CLOAK_BEGINNING** | **0x009106B4** | **BeginCloaking: state -> CLOAKING(2). Posted at FUN_0055F275, sole xref. [C2 — added this pass]** |
-| 0x00800078   | **ET_CLOAK_COMPLETED** [C2] | 0x009106A0 | CloakComplete (FUN_0055F725): state -> CLOAKED(3); also FUN_0055F538 (InstantCloak), FUN_00489470, FUN_00489570, FUN_00537BE0 |
-| 0x00800079   | ET_DECLOAK_BEGINNING  | — | BeginDecloaking (FUN_0055F110 decloak path): state -> DECLOAKING(5) |
-| 0x0080007A   | ET_DECLOAK_COMPLETED  | — | DecloakComplete (FUN_0055F7F0) and FUN_0055F560 (InstantDecloak): state -> DECLOAKED(0) |
-| 0x0080007B   | (shield visibility)   | — | Delayed timer event for shield show/hide |
-| 0x0080006C   | ET_SUBSYSTEM_STATUS   | — | Subsystem enabled/disabled |
-
-**C2 reminder**: the event-ID column above used to label 0x00800078 as ET_CLOAK_BEGINNING. Binary truth: 0x00800078's string is `ET_CLOAK_COMPLETED` (at 0x009106A0), and the actual `ET_CLOAK_BEGINNING` is 0x00800077 (string at 0x009106B4). The 0x00800077 row was missing from the prior doc entirely.
+It is posted exactly once in the binary and no C++ code registers for it. Its only consumers are
+Python: the bridge power display and two single-player Maelstrom missions. **In headless
+multiplayer there is no bridge UI and no Maelstrom mission, so this event has zero consumers** and
+nothing in the cloak state machine depends on it. (This closes the prior revision's OQ1.)
 
 ## Shield Interaction
 
-### Cloaking (shields go down)
+The cloak never touches shield HP and never calls into the shield code directly. It communicates
+with the shield generator entirely through **one event** — `ET_SHIELDS_SET_STATE`, carrying a
+boolean — handled by `ShieldClass::HandleSetShieldState`.
 
-When cloaking begins (FUN_0055f110, param=1):
-1. **Shields do NOT immediately drop to 0 HP**
-2. Instead, a **delayed event** (0x0080007B) is scheduled with the ship's shield subsystem at `ship+0x2C0` as the target. The delay is `ShieldDelay` ([v5-validated 2026-05-28] = 1.0f at DAT_008E4E20)
-3. The event has flag `0xFEFF` (bit 8 cleared = non-persistent), meaning the shield visual element fades out over the ShieldDelay period
-4. The shield subsystem itself is **disabled** via the PoweredSubsystem mechanism:
-   - FUN_0055e6b0 (called from FUN_0055f3e0/InstantCloak and FUN_0055f660/CloakingComplete) calls `FUN_00593270(ownerShip)` which manipulates the ship's scene graph (Clar2 — same fn that disables shield rendering)
-   - This effectively turns off shield rendering and prevents shield recharge
+| Transition | Payload | Timing |
+|---|---|---|
+| Begin cloak | **false** (shields off) | Chained behind the cloak-begin event, fires **ShieldDelay after cloak begins** |
+| InstantCloak | **false** | **Immediate** — no ShieldDelay |
+| DecloakComplete | **true** (shields on) | Scheduled off the game clock at **gameTime + ShieldDelay** |
+| InstantDecloak | *(none)* | Relies on the eventual DecloakComplete |
 
-> **Clar2 — SetupCloakEffect (FUN_0055E6B0) does more than property setup**: the function calls FUN_00593270 (scene-graph mutation, same fn used to disable shield rendering), FUN_0055E840 (InitCloakProperties — sets up NiMaterial/NiShade), and if the ship is the player's own (FUN_004069B0 = GetPlayerShip) it allocates a +0x148-byte NiNode via FUN_00718CB0 + FUN_007F3FC0 when the player ship's effectNode (+0xA8) is NULL, then refcount-decrement old + ref-increment new. Sets effectNode+0x120 = 0 (alpha base reset) and increments +0xD4 (dirty flag). Walks parent chain looking for &DAT_009A1870 (probably scene root sentinel). The doc's "SetupCloakEffect" name is correct but understates the side effects.
+So: shields are **disabled, not destroyed**. HP is preserved across a cloak. On the way back up, the
+generator's power multiplier is restored if it had collapsed. All of this logic lives in the cloak
+code — the shield code itself never checks cloak state.
 
-### Decloaking (shields come back)
+## Network
 
-When decloaking completes (FUN_0055f7f0):
-1. A **delayed event** (0x0080007B) with flag `|= 0x01` (persistent/enable) is created
-2. The event fires at `gameTime + ShieldDelay` (= gameTime + 1.0f stock default) — shields don't return instantly
-3. If the shield HP was at or below 0, it gets reset to 1.0
-4. The shield subsystem re-enables and begins recharging normally
+### Inbound command path (opcodes 0x0E / 0x0F)
 
-### Summary
+The MultiplayerGame dispatcher routes opcodes 0x0E and 0x0F into the **generic event forwarder**
+(`FUN_0069FDA0`, the same one used for the whole 0x07–0x12 / 0x1B group), which does two things:
 
-- **During cloak**: Shields are functionally disabled (no absorption, no recharge, hidden)
-- **Shield HP is NOT zeroed**: The HP value is preserved, but the subsystem is turned off
-- **Re-enable delay**: After decloaking completes (state=0), there is an additional `ShieldDelay` (= 1.0f) seconds before shields become active again
-- **All logic is in the cloak code**: FUN_0055f110, FUN_0055f3e0, FUN_0055f7f0. The shield code itself does not check cloak state.
+1. **Relay (host only).** Clones the message, looks up the `"Forward"` peer group, temporarily
+   removes the originating peer, sends to the rest of the group, and re-adds the peer. So a cloak
+   command from one client **is relayed to all other clients** by the host.
+2. **Apply locally** (when the sender is not us). Deserialises the payload, overwrites the event ID
+   with `0x008000E3` / `0x008000E5`, and posts it — landing on
+   `CloakingSubsystem::StartCloakingHandler` (`FUN_0055F9D0`) or `StopCloakingHandler`
+   (`FUN_0055FA00`).
 
-## Weapon Interaction
+Those handlers set `tryingToCloak` and call the transition function **directly**, deliberately
+bypassing `StartCloaking` / `StopCloaking` and therefore the vtable +0x7C/+0x80 calls those
+wrappers make — bracketed by clearing and restoring the `+0xB8` guard. This is textbook
+**echo suppression**: a remotely-originated cloak must not re-broadcast.
 
-### How weapons are gated by cloak state
+Registration is a two-stage pair, and the prior revision only found half of it:
 
-Weapon firing is **NOT directly gated by cloak state in C++ weapon code**. Instead:
+- `FUN_0055E4A0` binds the handler *names* to the handler *functions*.
+- `FUN_0055E4D0` binds event IDs `0x008000E3` / `0x008000E5` to those names on the CloakingSubsystem
+  class registry. It makes **exactly these two registrations** — no save/load, no subsystem-status.
 
-1. **WeaponSystem::CanFire** (`swig_WeaponSystem_CanFire`) reads a byte at `weaponSystem+0xAB`. This is a simple field read, not a computed check.
+### `FUN_00549A50` is not part of this path
 
-2. **Weapon::CanFire** (`swig_Weapon_CanFire`) calls `vtable[0x84/4]` — a virtual function that each weapon type implements.
+The prior revision documented a "CloakEventHandler" at `FUN_00549A50` that read the player ship,
+pulled "event data", and dispatched on a field at `+0x174`. The dispatch polarity it reported is
+right, but the function is **`TacWeaponsCtrl::HandleCloakToggle`** — the tactical console's cloak
+button, bound to event **0x008000B0** on the TacWeaponsCtrl registry. It gets the ship from the
+PlayWindow, and `+0x174` is a **UI toggle-widget field**, not event data. It belongs in a UI doc,
+not here.
 
-3. The connection between cloak and weapons happens through **subsystem disable**:
-   - When cloaking begins, `FUN_00562630` (DisableSubsystem) is called with event 0x0080006C (ET_SUBSYSTEM_STATUS)
-   - This sets `+0x9C = 0` (isOn = false) on affected subsystems
-   - The `PoweredSubsystem::StateChangedHandler` (FUN_00562730) propagates this
+### Replication channel 1 — StateUpdate flag 0x40
 
-4. **The critical check is at the AI/Python level**: The game's AI and UI code checks `ShipClass_IsCloaked()` before initiating weapon fire:
-   ```python
-   # From AI/Preprocessors.py
-   pCloakSystem = pShip.GetCloakingSubsystem()
-   if pCloakSystem:
-       if pCloakSystem.IsCloaked():
-           continue  # Skip this target
-   ```
+The StateUpdate writer (`FUN_005B17F0`) reads `ship+0x2DC`, takes the cloak's **`isOn` byte
+(+0x9C)**, compares it to a tracker byte at `tracker+0x2E`, and on a change (or on the periodic
+forced full update) sets dirty flag **0x40**. The emit is a **single packed bit**.
 
-5. **ShipClass::IsCloaked** (FUN_005ac450) checks [v5-validated 2026-05-28]:
-   ```c
-   CloakingSubsystem* cloak = ship->cloakSubsystem;  // ship+0x2DC
-   if (cloak == NULL) return false;
-   return cloak->isFullyCloaked;  // +0xAC == 1
-   ```
-   Note: This returns true ONLY when state==3 (CLOAKED), not during transitions.
+The reader (`FUN_005B21C0`) consumes the bit and dispatches: **1 → StartCloaking, 0 → StopCloaking**.
 
-### Network handling
+Two details that matter for a reimplementation:
 
-The multiplayer cloak opcodes go through the same generic event forwarder FUN_0069fda0:
-- Opcode 0x0E -> event 0x008000E3 (ET_START_CLOAKING) -> CloakingSubsystem::StartCloakingHandler
-- Opcode 0x0F -> event 0x008000E5 (ET_STOP_CLOAKING) -> CloakingSubsystem::StopCloakingHandler
+- **The reader consumes the bit *before* it NULL-checks `ship+0x2DC`.** A ship with no cloak
+  subsystem still eats the bit, so the bitstream stays aligned. Get this wrong and every field after
+  the cloak bit desyncs on cloakless ships.
+- **The field being replicated is the power-enable byte, not a cloak field.** `isOn` is flipped only
+  by PoweredSubsystem Enable/Disable — nothing in the cloak transition functions writes it. So flag
+  0x40 literally replicates *"the cloak device was powered on/off"*, and the receiver reinterprets
+  that as *"cloak/decloak"*. In practice these coincide (see the vtable Open Question), but the
+  consequence is real: **disabling the cloak subsystem on the host — through damage, a power-down,
+  or death — will make remote clients decloak the ship**, with no cloak command ever sent.
 
-These handlers are registered in FUN_0055e4d0 [v5-validated 2026-05-28]:
-```c
-RegisterHandler(0x008000E3, "CloakingSubsystem::StartCloakingHandler");  // PUSH at 0x0055e4d0
-RegisterHandler(0x008000E5, "CloakingSubsystem::StopCloakingHandler");   // PUSH at 0x0055e4e9
-```
+### Replication channel 2 — StateUpdate flag 0x20 (subsystem round-robin)
 
-The actual handler (FUN_00549a50) is the bridge between events and the subsystem:
-```c
-void CloakEventHandler(TGEvent* event) {
-    Ship* playerShip = GetPlayerShip();
-    CloakingSubsystem* cloak = playerShip->cloakSubsystem;  // +0x2DC via offset 0xB7*4
-    int eventData = GetEventData(event);  // FUN_005494f0
-    if (cloak && eventData) {
-        if (eventData->field_0x174 == 0) {
-            StartCloaking(cloak);    // FUN_0055f360
-        } else {
-            StopCloaking(cloak);     // FUN_0055f380
-        }
-    }
-}
-```
+Undocumented until now. `CloakingSubsystem` overrides the subsystem network `WriteState` /
+`ReadState` pair (`FUN_0055F970` / `FUN_0055F9A0`), which participate in the flag-0x20 subsystem
+round-robin. After the PoweredSubsystem base state, they write and read **one byte:
+`tryingToCloak` (+0xAD)** — as raw data, with **no state-machine kick**.
 
-### Network StateUpdate (0x40 flag) [v5-validated 2026-05-28]
+So cloak state reaches remote clients by **three** routes: the intent-carrying opcode 0x0E/0x0F
+event forward, the flag-0x20 raw `tryingToCloak` byte, and the flag-0x40 `isOn` bit. Only the first
+two are semantically about cloaking; the third is a power flag being read as one.
 
-The cloak state is serialized in the StateUpdate packet (FUN_005b17f0) as dirty flag 0x40:
+### Save/load
 
-**Writer** (server side, FUN_005B17F0):
-```c
-CloakingSubsystem* cloak = ship->cloakSubsystem;  // ship+0x2DC
-if (cloak != NULL) {
-    byte currentState = cloak->isOn;     // +0x9C (PoweredSubsystem::IsOn)
-    if (currentState != prevCloakState) {  // tracker+0x2E (lastCloakState byte)
-        dirtyFlags |= 0x40;
-        prevCloakState = currentState;
-    }
-}
-```
+Cloak state persists to savegames through the subsystem stream pair (`FUN_0055FA30` /
+`FUN_0055FAA0`), which round-trip exactly five fields in this order: `isFullyCloaked` (+0xAC),
+`tryingToCloak` (+0xAD), `state` (+0xB0), `timer` (+0xB4), and the `+0xB8` guard byte. The effect
+object pointer at +0xA8 is correctly not serialised.
 
-**Serialized** (at 0x005B1E6A-0x005B1E73, `CALL 0x006CF770` WriteBool_Bit):
-```c
-if (flags & 0x40) {
-    if (ship->cloakSubsystem != NULL) {
-        WriteBit(stream, cloakSubsystem->isOn);  // +0x9C — 1-bit emit
-    }
-}
-```
+## Weapons, Targeting and Detection
 
-**Reader** (client side, FUN_005B21C0):
-```c
-if ((flags & 0x40) && ship->cloakSubsystem != NULL) {
-    bool cloakOn = ReadBit(stream);
-    if (cloakOn)  StartCloaking(cloak);   // FUN_0055f360
-    else          StopCloaking(cloak);    // FUN_0055f380
-}
-```
+The prior revision's claim — "weapons are not gated by cloak in C++; the check is at the Python/AI
+level" — is **half right, and the missing half is the important one.**
 
-**Important**: The network serializes the `isOn` byte (+0x9C), NOT the state machine value (+0xB0). This means the client receives a boolean cloak on/off and runs its own local state machine transitions, including the visual effects and timer.
+**Weapon *firing* is genuinely ungated in C++.** Every function in the decompiled corpus that
+dereferences `ship+0x2DC` was enumerated; none is in the weapon-fire path. `WeaponSystem::CanFire`
+does read a plain byte at `weaponSystem+0xAB`, and `Weapon::CanFire` is a per-weapon-type virtual;
+neither consults cloak.
 
-> **OQ2** — the reader's specific instruction address 0x005B2660 cited in the prior doc was not pinned to a specific instruction in this validation pass. The functional path (FUN_005B21C0, `(uDirtyFlags & 0x40)` branch dispatching to StartCloaking / StopCloaking) is verified.
+**Weapon *targeting* is gated in C++**, in two places:
+
+| Address | Role | Cloak check |
+|---|---|---|
+| 0x005671D0 | Sensor / target-visibility predicate | Rejects any target whose `cloak+0xAC` is set — **a fully-cloaked ship is undetectable** |
+| 0x00489910 | Contact / target-list builder | Same filter |
+| 0x005B0780 | `ShipClass::CompleteStop` | **Force-decloaks** if cloaked or mid-cloak |
+
+The Python-level checks the prior revision quoted are real (the AI's target-selection preprocessor
+skips cloaked targets, and the AI has its own cloak driver), but they sit *on top of* a C++
+detection gate, not in place of one.
+
+So the accurate statement is: **a cloaked ship can still fire — it simply cannot be targeted**, by
+either the C++ sensor layer or the AI. And because cloaking takes the shields down, firing while
+cloaked is a trade, not an exploit.
+
+### Collision while cloaked
+
+The ShipClass collision-effect handler (`FUN_005AFAD0`) has a dedicated cloaked branch: on the
+host-authoritative side, if the colliding ship has a cloak subsystem and is **fully cloaked**, it
+posts event **0x00800053 (`ET_CLOAKED_COLLISION`)** with the ship as source and the collider as
+target.
+
+The event has **no C++ handler and no script binding** — so it is a live producer with no consumer,
+i.e. a modder hook, not dead code. The prior revision's "exists in the string table but has 0
+xrefs — dead/unused content" is wrong on the xref count; the *behavioural* conclusion (collisions
+while cloaked take the normal damage path, with no special cloaked-collision logic) is right.
 
 ## Visual Effect System
 
-### FUN_0055e640 - UpdateVisibility [v5-validated 2026-05-28]
-Address: `0x0055e640`
+> [!WARNING]
+> **The prior revision's visual-constants table was fabricated.** None of `DAT_0088D4EC`,
+> `DAT_0088C5AC`, `DAT_00892C94`, `DAT_00892C90`, `DAT_0088CB58`, `DAT_0088BA90`, `DAT_00888860` or
+> `DAT_00888B54` appears anywhere in the decompiled corpus — every one of those values is an inlined
+> literal. Worse, three of the addresses are demonstrably **inside vtable regions** and cannot hold
+> floats: the CloakingSubsystem vtable begins at `0x00892C04` and runs up to the next vtable at
+> `0x00892C98`, which places `0x00892C90` and `0x00892C94` inside its body; `0x0088BA90` and
+> `0x0088C5AC` each sit exactly four bytes before a known vtable pointer. Do not propagate those
+> symbols.
 
-Called with `progress` (0.0 to 1.0) during transitions:
-```c
-void UpdateVisibility(this, float progress) {
-    if (progress < 0.0f || progress > 1.0f) return;
+### How the ship is hidden
 
-    Ship* ship = this->ownerShip;
-    if (ship == GetPlayerShip()) {
-        // For the player's own ship, update cloak effect node
-        NiNode* effectNode = this->cloakEffectNode;  // +0xA8
-        effectNode->field_0x120 = progress * ALPHA_SCALE;  // DAT_0088ba90
-        effectNode->field_0xD4++;
-    }
+Not with a material property, and not with a visibility flag on the model. The cloak walks the
+ship's scene-graph subtree and writes **per-vertex colour alpha** directly into each geometry's
+colour array, then bumps the geometry data's revision counter so the renderer re-uploads it.
 
-    // Update scene graph alpha for all child nodes
-    UpdateNodeAlpha(this, 1.0f - progress, ship->sceneNode);  // FUN_0055ee10
-}
-```
+That only works if the geometry *has* a colour array and the right render properties — and most ship
+models ship with neither. `FUN_0055E840` exists to guarantee them: for every geometry in the
+subtree it allocates a colour array if absent (seeded from a global default colour), and ensures a
+vertex-colour property, an alpha-blend property, and a shade property are present. **This is why
+cloak works at all.** A better name for it is `EnsureVertexAlphaProperties`.
 
-### FUN_0055ee10 - UpdateNodeAlpha (recursive) [v5-validated 2026-05-28]
-Address: `0x0055ee10`
+### The alpha formula
 
-This is the visual transparency function. It walks the ship's NiNode tree and adjusts alpha on NiMaterialProperty nodes based on cloak state:
+`FUN_0055EE10` recurses the subtree, selecting a formula from the state:
 
-- **States 1/2 or isFullyCloaked**: Cloaking effect
-  - If progress <= threshold: alpha = random * progress (shimmer effect)
-  - If progress > threshold: alpha = (progress - threshold + random_offset) * progress
+| Condition | Alpha |
+|---|---|
+| state 1 or 2, or `isFullyCloaked` (cloaking / cloaked) | below a **0.4** threshold: `random × p`; above it: `(p − 0.4 + random) × p` |
+| state 4 or 5 (decloaking) | `(p × 1.4 − 0.4 + random) × p`, clamped |
+| otherwise | passthrough |
 
-- **States 4/5**: Decloaking effect
-  - alpha = (progress * scale - threshold + random_offset) * progress
-  - Clamped to [0.0, 1.0]
+`random` is `rand()` scaled by `0.4 / 32767` — i.e. a uniform value in **[0, 0.4]**. That is the
+shimmer.
 
-- Uses `rand()` for shimmer/ripple visual effect during transitions
+**The player's own ship and everyone else's take structurally different paths**, and this is a
+shipped divergence the prior revision missed entirely:
 
-Visual constants (all byte-confirmed [v5-validated 2026-05-28]):
+- **Own ship**: an offset of **+0.3** is added and the result is clamped to [0,1] unconditionally.
+  Your own hull therefore has an **alpha floor of 0.3** — you can always faintly see it while
+  cloaked. This is the classic BC behaviour, and it is implemented *here*, not by a separate rule.
+- **Every other ship**: no offset at all, and the clamp applies only on the decloak formula. Enemy
+  ships reach true alpha 0 and go fully invisible.
 
-| Address | Name | Used by |
-|---------|------|---------|
-| 0x0088C5AC | shimmer threshold | UpdateNodeAlpha |
-| 0x00892C94 | random scale factor | UpdateNodeAlpha |
-| 0x00892C90 | decloak scale factor | UpdateNodeAlpha |
-| 0x0088CB58 | alpha offset | UpdateNodeAlpha |
-| 0x0088BA90 | alpha scale | UpdateVisibility (effectNode+0x120) |
+Additionally, `CloakComplete` / the decloak entry hard-hide and un-hide the model via a scene-node
+virtual — **but only for ships that are not the local player's**. The player gets the shimmer
+instead of the hide. A headless server emulates the *non-player* path, which is the simpler of the
+two.
 
-## Multiplayer Event Registration
+### Supporting functions
 
-From FUN_0069e590 (MultiplayerGame constructor):
-```c
-RegisterHandler(ET_START_CLOAKING(0x008000E2), "MultiplayerGame::StartCloakingHandler");
-RegisterHandler(ET_STOP_CLOAKING(0x008000E4), "MultiplayerGame::StopCloakingHandler");
-```
+| Address | Name | What it does |
+|---|---|---|
+| 0x0055E640 | `UpdateVisibility` | Guards progress to [0,1]. For the **player's ship only**, drives the shimmer effect object (writes `progress × 1/3` into it and bumps its dirty counter). Then, unconditionally, applies `1 − progress` alpha to the ship's render root. |
+| 0x0055EE10 | `ApplyCloakAlpha` | The recursive per-vertex alpha writer above. |
+| 0x0055E6B0 | `SetupCloakEffect` | Pushes a render-property override onto the ship subtree; ensures the vertex-alpha machinery exists; and, **for the player's ship only**, lazily allocates the 0x148-byte shimmer effect and attaches it to the scene node. |
+| 0x0055E800 | `TearDownCloakEffect` | The exact inverse: pops the render override, detaches the effect. (The prior revision's name "RestoreNiNode" is misleading.) |
+| 0x0055E840 | `EnsureVertexAlphaProperties` | See above. |
 
-Note: The MultiplayerGame registers for 0x008000E2 and 0x008000E4 (different from the subsystem's 0x008000E3 and 0x008000E5). These are the _notify_ versions:
-- 0x008000E2 = ET_START_CLOAKING (request from player)
-- 0x008000E3 = ET_START_CLOAKING_NOTIFY (forwarded to subsystem)
-- 0x008000E4 = ET_STOP_CLOAKING (request from player)
-- 0x008000E5 = ET_STOP_CLOAKING_NOTIFY (forwarded to subsystem)
+Two more corrections here:
 
-The MultiplayerGame handlers convert local cloak events into network opcodes 0x0E/0x0F.
+- **The 0x148-byte allocation is not an NiNode.** NI 3.1's NiNode is 0xE8 bytes. It is an
+  **NiDynamicEffect** subclass, attached via `NiDynamicEffect::AttachAffectedNode` and detached by
+  the teardown. The parent-chain walk the prior revision found mysterious is just NetImmerse's
+  inlined `IsKindOf` idiom, guarding that attach.
+- **`FUN_00593270` does not "disable shield rendering".** It is a **refcounted push of a
+  render-property override** onto the ship's subtree (with `FUN_00593550` as the matching pop),
+  nest-counted so overlapping effects compose. It has four call sites in the whole binary and none
+  of them is shield-related.
 
-## Energy Failure Auto-Decloak
+### Sound
 
-In the tick function, when state == 3 (CLOAKED):
-```c
-if (this->efficiency < ENERGY_THRESHOLD) {  // DAT_0088d4ec
-    StopCloaking(this);                      // FUN_0055f380
-    BeginDecloaking(this, 0);                // -> state=5
-}
-```
+"Cloak" (string at 0x008E42C8) and "Uncloak" (0x008E4EB8) are **named keys into the ship's sound
+bank**, played by the cloak and decloak visual-state entries respectively. Both silently no-op if
+the ship has no sound bank or the named sound is missing. Note the audio emitter attaches to
+`ship+0x18` while the renderer walks `ship+0x1C` — **different nodes**.
 
-The efficiency field (+0x94) is computed by the parent PoweredSubsystem::Update as `actualPower / maxPower`. If the ship's power grid cannot sustain the cloaking device, efficiency drops below the threshold and the cloak automatically fails.
+(The "Cloak" string is *also* consumed by a TGL UI-label lookup elsewhere. Same constant, unrelated
+consumer — do not infer that the sound path goes through TGL.)
 
-## Collision While Cloaked
+## SWIG / Python Surface
 
-The event `ET_CLOAKED_COLLISION` (0x00910A60) exists in the string table but has **0 xrefs** — it is dead/unused content. Collisions while cloaked are handled through the normal collision damage pipeline with no special cloaked-collision logic.
+| Address | Python name | Reads / does |
+|---|---|---|
+| 0x0060B6C0 | `ShipClass.IsCloaked` | → `FUN_005AC450`: `cloak+0xAC == 1` |
+| 0x0060A4B0 | `ShipClass.GetCloakingSubsystem` | `ship+0x2DC` |
+| 0x0061AAE0 | `CloakingSubsystem.IsCloaked` | `+0xAC != 0` (note: `!= 0`, where ShipClass tests `== 1`) |
+| 0x0061AB60 | `CloakingSubsystem.IsTryingToCloak` | `+0xAD` |
+| 0x0061ABE0 | `CloakingSubsystem.IsCloaking` | state ∈ {1, 2} — one of only two readers of ghost state 1 |
+| 0x0061AC70 | `CloakingSubsystem.IsDecloaking` | state ∈ {4, 5} — reader of ghost state 4 |
+| 0x0061A920 / 0x0061A990 | `StartCloaking` / `StopCloaking` | → 0x0055F360 / 0x0055F380 |
+| 0x0061AA00 / 0x0061AA70 | `InstantCloak` / `InstantDecloak` | → 0x0055F3E0 / 0x0055F560 |
+| 0x0061AD00 / 0x0061AD40 | `CloakingSubsystem_SetCloakTime` / `Get` | the **global** CloakTime |
+| 0x0061AD70 / 0x0061ADB0 | `CloakingSubsystem_SetShieldDelay` / `Get` | the **global** ShieldDelay |
+| 0x00643940 / 0x006439B0 | `CloakingSubsystemProperty.Get/SetCloakStrength` | hardpoint property |
 
-## Function Address Summary [v5-validated 2026-05-28]
+## Function Address Summary
 
-| Address    | Name                                    | Role                                |
-|------------|-----------------------------------------|-------------------------------------|
-| 0x0055e2b0 | CloakingSubsystem::ctor (vtable 0x00892C04) — **meta-cascade rev 2** | Constructor, inits state fields, delegates state-machine init to FUN_0055F930 |
-| ~~0x00566d10~~ | **NOT the cloaking ctor** — IS SensorSubsystem_Ctor (vtable 0x00892EAC) per meta-cascade rev 2 | Sensor subsystem constructor (formerly mis-attributed to cloaking in C4 rev 1) |
-| 0x00566e50 | CloakingSubsystem::dtor (pending rev 2 review) | Destructor, frees linked lists — address may need re-validation after C4 rev 2 |
-| 0x0055e500 | CloakingSubsystem::Update (tick)        | State machine + timer + energy check|
-| 0x0055f360 | StartCloaking (user-facing)             | Sets tryingToCloak=1                |
-| 0x0055f380 | StopCloaking (user-facing)              | Calls BeginDecloaking when (state==1\|\|2 OR isFullyCloaked) — C1 |
-| 0x0055f110 | BeginCloaking/BeginDecloaking           | Creates animations, sets state 2/5; cloak path posts 0x00800077 (Clar1) |
-| 0x0055f275 | (BeginCloak event-post site)            | Posts ET_CLOAK_BEGINNING (0x00800077) — sole xref |
-| 0x0055f6d0 | CloakComplete                           | State 2->3                          |
-| 0x0055f725 | (CloakComplete event-post site)         | Posts ET_CLOAK_COMPLETED (0x00800078) — C2 |
-| 0x0055f7f0 | DecloakComplete (CloakDisengageRestoreShield) | State 5->0, posts ET_DECLOAK_COMPLETED (0x0080007A) + 0x0080007B, shield delay |
-| 0x0055f660 | PlayCloakAnimation                      | State=2, "Cloak" sound              |
-| 0x0055f770 | PlayUncloakAnimation                    | State=5, "Uncloak" sound            |
-| 0x0055f3e0 | InstantCloak (FUN_0055F3E0)             | Immediate cloak (no timer)          |
-| 0x0055f538 | InstantCloak event-post (FUN_0055F538)  | Posts ET_CLOAK_COMPLETED (0x00800078) — C2 |
-| 0x0055f560 | InstantDecloak                          | Immediate decloak (no timer)        |
-| 0x0055e640 | UpdateVisibility                        | Sets alpha from progress            |
-| 0x0055ee10 | UpdateNodeAlpha                         | Recursive NiNode alpha with shimmer |
-| 0x0055e6b0 | SetupCloakEffect                        | Scene-graph mutation + +0x148-byte NiNode allocation (Clar2) |
-| 0x0055e800 | RestoreNiNode                           | Undoes cloak visual setup           |
-| 0x0055e840 | InitCloakProperties                     | Sets up NiMaterial/NiShade properties|
-| 0x0055f930 | DeathWhileCloaked                       | Stops cloak + begins decloak on death|
-| 0x0055f5f0 | RecalcVisibility                        | Recomputes alpha from current timer |
-| 0x005ac450 | ShipClass::IsCloaked                    | Returns cloak+0xAC (isFullyCloaked) |
-| 0x00549a50 | CloakEventHandler                       | Bridges events to Start/StopCloaking|
-| 0x0055e4d0 | RegisterCloakHandlers                   | Registers 0xE3/0xE5 event handlers  |
-| 0x0056c350 | CheckEnergyRecursive                    | Validates power for cloaking        |
+| Address | Name | Role |
+|---|---|---|
+| 0x0055E2B0 | `CloakingSubsystem::ctor` | Vtable 0x00892C04; zeros +0xA8/+0xAC/+0xAD/+0xB0/+0xB4; sets inherited +0xA0 = 2 |
+| 0x0055E400 | `CloakingSubsystem::scalar deleting dtor` | Frees 0xBC bytes |
+| 0x0055E430 | `CloakingSubsystem::dtor` | Releases the effect object at +0xA8 |
+| 0x0055E4A0 | (registration, name → function) | Binds the two network handler names |
+| 0x0055E4D0 | (registration, event → name) | Binds 0x008000E3 / 0x008000E5 |
+| 0x0055E500 | `CloakingSubsystem::Update` | Timer, retry, energy-failure decloak |
+| 0x0055E640 | `UpdateVisibility` | Progress → alpha |
+| 0x0055E6B0 | `SetupCloakEffect` | Render override + effect object |
+| 0x0055E800 | `TearDownCloakEffect` | Inverse of the above |
+| 0x0055E840 | `EnsureVertexAlphaProperties` | Guarantees colour array + render properties |
+| 0x0055EE10 | `ApplyCloakAlpha` | Recursive per-vertex alpha, shimmer, player/non-player split |
+| 0x0055F110 | `BeginTransition(param)` | Cloak (1) / decloak (else) |
+| 0x0055F360 | `StartCloaking` | vtable +0x7C; sets `tryingToCloak` |
+| 0x0055F380 | `StopCloaking` | Decloaks if state 1/2 or `isFullyCloaked`; clears `tryingToCloak`; vtable +0x80 |
+| 0x0055F3E0 | `InstantCloak` | (event post at 0x0055F538 — an interior address, not a function) |
+| 0x0055F560 | `InstantDecloak` | Not actually instant |
+| 0x0055F5F0 | `RefreshCloakVisual` | Recompute alpha on model re-attach |
+| 0x0055F660 | (cloak visual/audio entry) | Sets state 2, plays "Cloak" |
+| 0x0055F6D0 | `CloakComplete` | State 3 (event post at 0x0055F725 — interior) |
+| 0x0055F770 | (decloak visual/audio entry) | Clears `isFullyCloaked`, state 5, plays "Uncloak" |
+| 0x0055F7F0 | `DecloakComplete` | State 0; shield-on event; restores shield power multiplier |
+| 0x0055F930 | `ForceOff` | Power down + tear down cloak (death/disable path) |
+| 0x0055F970 / 0x0055F9A0 | `WriteState` / `ReadState` | Network subsystem round-robin (`tryingToCloak` byte) |
+| 0x0055F9D0 / 0x0055FA00 | `StartCloakingHandler` / `StopCloakingHandler` | Inbound network handlers |
+| 0x0055FA30 / 0x0055FAA0 | `WriteToStream` / `ReadFromStream` | Savegame serialisation |
+| 0x005AC450 | `ShipClass::IsCloaked` | `cloak+0xAC == 1` |
+| 0x005AFAD0 | (ShipClass collision effect) | Posts ET_CLOAKED_COLLISION when cloaked |
+| 0x005B0780 | `ShipClass::CompleteStop` | Force-decloaks |
+| 0x005671D0 | (sensor visibility predicate) | Cloaked ships are undetectable |
+| 0x00489910 | (contact-list builder) | Same filter |
+| 0x00549A50 | `TacWeaponsCtrl::HandleCloakToggle` | UI cloak button (event 0x008000B0) — **not** a network handler |
+| 0x0056C350 | (power availability check) | Recursive; gates cloak engagement |
+| 0x00562470 / 0x00562560 / 0x00562630 / 0x00562430 | PoweredSubsystem tick / Enable / Disable / SetPowerMultiplier | Inherited |
 
-## Global Constants [v5-validated 2026-05-28]
+## Comparison with the OpenBC Clean-Room Spec
 
-| Address      | Name          | Type  | Default value | Notes                                  |
-|-------------|---------------|-------|---------------|----------------------------------------|
-| 0x008e4e1c  | CloakTime     | float | **5.0f**      | Transition duration (Set/GetCloakTime). Raw bytes `00 00 A0 40`. **C3 — was claimed unverifiable; OpenBC cascade needed.** |
-| 0x008e4e20  | ShieldDelay   | float | **1.0f**      | Shield re-enable delay (Set/GetShieldDelay). Raw bytes `00 00 80 3F`. **C3.** |
-| 0x00888860  | FLOAT_1_0     | float | 1.0f          | (used as clamp max)                    |
-| 0x00888b54  | FLOAT_0_0     | float | 0.0f          | (used as clamp min)                    |
-| 0x0088d4ec  | ENERGY_THRESH | float | —             | Efficiency threshold for auto-decloak  |
-| 0x0088c5ac  | SHIMMER_THRESH| float | —             | Alpha threshold for shimmer effect     |
-| 0x00892c94  | RANDOM_SCALE  | float | —             | Random multiplier for shimmer          |
-| 0x00892c90  | DECLOAK_SCALE | float | —             | Scale factor for decloak alpha         |
-| 0x0088cb58  | ALPHA_OFFSET  | float | —             | Base offset for alpha calculation      |
-| 0x0088ba90  | ALPHA_SCALE   | float | —             | Multiplier for cloak effect node alpha |
-| 0x008e42c8  | "Cloak"       | str   | —             | Sound effect ID string (Clar3, byte-confirmed) |
-| 0x008e4eb8  | "Uncloak"     | str   | —             | Sound effect ID string (Clar3, byte-confirmed) |
+The OpenBC spec models four states as DECLOAKED=0, CLOAKING=1, CLOAKED=2, DECLOAKING=3. The binary
+uses **0, 2, 3, 5**, with 1 and 4 as ghost states that are read but never written:
 
-## Comparison with OpenBC Cleanroom Spec
+| OpenBC | Binary |
+|---|---|
+| DECLOAKED = 0 | 0 ✓ |
+| CLOAKING = 1 | **2** |
+| CLOAKED = 2 | **3** |
+| DECLOAKING = 3 | **5** |
 
-The OpenBC spec claims 4 states: DECLOAKED=0, CLOAKING=1, CLOAKED=2, DECLOAKING=3.
+The state *values* only matter to the extent that anything serialises them — and the wire never
+does (only `isOn` and `tryingToCloak` cross the network; the state machine is re-run locally on each
+client). They **do** matter for savegame compatibility, where the raw state integer is written out.
 
-**Actual findings**: The binary uses states 0, 2, 3, 5 (with ghost states 1, 4 checked but never assigned). The mapping is:
+Beyond the state values, the clean-room spec should pick up:
 
-| OpenBC Spec    | Actual Binary | Notes                              |
-|----------------|---------------|------------------------------------|
-| DECLOAKED=0    | 0             | Correct value                      |
-| CLOAKING=1     | 2             | OpenBC wrong: actual value is 2    |
-| CLOAKED=2      | 3             | OpenBC wrong: actual value is 3    |
-| DECLOAKING=3   | 5             | OpenBC wrong: actual value is 5    |
-
-### C3 — Transition time is 5.0s, not 3.0s
-
-> **OpenBC clean-room cascade (2026-05-28)**: The OpenBC clean-room spec uses "3.0 seconds" for cloak transition. Binary truth: CloakTime = 5.0f at DAT_008E4E1C (raw bytes `00 00 A0 40`). OpenBC clean-room implementations should update to **5.0 seconds** for stock parity. ShieldDelay default is 1.0f (raw bytes `00 00 80 3F` at DAT_008E4E20).
-
-Both defaults are statically determinable from .rdata (prior doc claimed they could not be) — see C3 in the top NOTE block.
+- **CloakTime = 5.0s, not 3.0s** (medium confidence — see the caveat above), and **ShieldDelay = 1.0s**.
+  Both are **global**, not per-ship, and Python-mutable.
+- **Cloak engagement is an indefinite per-frame retry** under insufficient power, not a failure.
+- **Shields go down via a delayed bool event**, come back one ShieldDelay after decloak completes,
+  and **HP is never zeroed**.
+- **Cloaked ships are undetectable, not un-armed** — the C++ gate is on targeting, not firing.
+- **The energy-failure decloak double-fires** its begin event and sound.
+- **StateUpdate flag 0x40 carries the power-enable bit, not a cloak bit** — and the reader must
+  consume that bit even for ships with no cloak subsystem.
 
 ## Open Questions
 
-- **OQ1 — Who consumes ET_CLOAK_BEGINNING (0x00800077)?** Posted only once (at FUN_0055F275, sole xref), and no registered C++ handler was found in this validation pass. The event may be consumed by UI/Python only, not by C++ subsystems — meaning it serves as a notification for other parts of the game to react to cloak start, without internal C++ behavior depending on it. Worth a cross-reference search through SWIG handler registries.
+- **What are vtable slots +0x7C and +0x80?** `StartCloaking` and `StopCloaking` call them; the
+  network handlers deliberately bypass them. Two facts constrain the answer: (a) **nothing in the
+  decompiled corpus posts `0x008000E2` or `0x008000E4`**, which makes these slots the only plausible
+  posters of the MP notify events — and that would exactly explain why the inbound handlers skip
+  them (echo suppression); (b) they are an adjacent Enable/Disable-shaped pair, and *something* must
+  be flipping the `isOn` byte when a player cloaks, or StateUpdate flag 0x40 would never fire. Both
+  may be true — a CloakingSubsystem override that enables the device *and* posts the notify.
+  **Needs a Ghidra vtable dump at 0x00892C04 to close.** This is the single biggest remaining gap.
 
-- **OQ2 — Reader address claim 0x005B2660 not pinned to a specific instruction.** Prior doc cited 0x005B2660 as the StateUpdate reader's cloak-bit branch. The functional path inside FUN_005B21C0 (`(uDirtyFlags & 0x40)` → ReadBit → StartCloaking/StopCloaking dispatch) is verified, but the exact instruction-level address inside the decompiled body was not nailed down in this pass. Worth a future cross-reference if revisiting.
+- **What do `LAB_006A18F0` / `LAB_006A1900` put on the wire?** These are the MultiplayerGame
+  send-side handlers for the cloak notify events. Ghidra never promoted them to functions; their
+  opcode assignment (0x0E / 0x0F) is positional inference from the surrounding thunk run. The
+  payload shape is unread.
+
+- **Who reads `+0xB8`?** It is written by both network handlers and saved to disk, but has no reader
+  in the corpus. If the +0x7C/+0x80 hypothesis above is right, they are the reader.
+
+- **Confirm the CloakTime / ShieldDelay defaults with an independent byte read.** The decompiled
+  corpus cannot show initialisers.
+
+---
+
+## Dataset hygiene note
+
+Two symbol problems in `reference/decompiled/` surfaced during this audit and will mislead future
+readers:
+
+1. **`Handler_PythonEvent_0x06` in `09_multiplayer_game.c` is actually `0x0069FDA0`, the generic
+   event forwarder** (opcodes 0x07–0x12, 0x1B) — not the PythonEvent handler, which is `FUN_0069F880`.
+2. `MultiplayerGame::StartCloakingHandler` / `StopCloakingHandler` exist only as bare `LAB_` code and
+   were never promoted to functions.

@@ -23,7 +23,7 @@ Source: Agent analysis of FUN_005b17f0 code path + stock-dedi comparison
 The flags logic at line 54190-54207 of `reference/decompiled/05_game_mission.c`:
 
 ```c
-bVar19 = DAT_0097fa8a == '\0';  // IsMultiplayer == 0? false for us
+bVar19 = DAT_0097fa8a == '\0';  // IsHost == 0?  i.e. "am I a CLIENT?" -> false for us (we ARE the host)
 
 if (bVar19) { bVar6 |= 0x80; goto LAB_005b1cd1; }  // SKIPPED (MP mode)
 

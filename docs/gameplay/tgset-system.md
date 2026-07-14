@@ -73,13 +73,13 @@ evidence:
     function: TGSet_EnterSet
     completeness: high
     confidence: high
-    note: "Posts event 0x0080005C if object IsA(0x8009)==Character, otherwise 0x0080005D. Event allocated as 0x28-byte TGEvent via FUN_00717B70(0x28)+FUN_00718010+FUN_006D5C00."
+    note: "Posts event 0x0080005C if object IsA(0x8009)==Torpedo, otherwise 0x0080005D. Event allocated as 0x28-byte TGEvent via FUN_00717B70(0x28)+FUN_00718010+FUN_006D5C00. CORRECTED 2026-07-13: 0x8009 is Torpedo, NOT Character — see the class-ID note below."
   - claim: "TGSet vtable slot 22 (+0x58) ExitSet at 0x0040F070 — posts events 0x0080005e or 0x0080005f"
     address: 0x0040F070
     function: TGSet_ExitSet
     completeness: high
     confidence: high
-    note: "Posts event 0x0080005E if object IsA(0x8009)==Character, otherwise 0x0080005F. Uses 0x38-byte TGObjPtrEvent at vtable 0x008887AC for the character path."
+    note: "Posts event 0x0080005E if object IsA(0x8009)==Torpedo, otherwise 0x0080005F. Uses 0x38-byte TGObjPtrEvent at vtable 0x008887AC for the torpedo path. CORRECTED 2026-07-13: 0x8009 is Torpedo, NOT Character."
   - claim: "TGSet vtable slot 27 (+0x6C) CompareName at 0x0040DA10"
     address: 0x0040DA10
     function: TGSet_CompareName
@@ -169,6 +169,33 @@ supersedes:
 > and ObjCreate; it is **NOT** in StateUpdate dirty bits (silent drift
 > possible across clients during normal play). Object -> set link at
 > `obj+0x20`.
+
+> [!CAUTION]
+> **Correction 2026-07-13 — class ID `0x8009` is `Torpedo`, not `Character`.**
+> Every earlier revision of this doc read the `IsA(0x8009)` test in
+> `EnterSet` / `ExitSet` as a *character* special-case. It is a **torpedo**
+> special-case. `CharacterClass` is **`0x8016`**.
+>
+> Proof: `swig_CharacterClass_Cast` (`0x005FE4B0`) → `FUN_00666EB0`, which
+> tests `IsA(0x8016)`; `swig_Torpedo_Cast` (`0x00611610`) → `FUN_00578110`,
+> which tests `IsA(0x8009)`. Corroborated by `CharacterClass_GetObject`
+> (`FUN_00666E50`) and `GetNumClassObjects` (`FUN_00666DC0`), both of which
+> query class `0x8016`.
+>
+> Consequences for readers: the four set-transition events
+> (`0x0080005C`–`0x0080005F`) split **torpedo vs. everything-else**, not
+> character vs. object. Bridge crew enter and leave sets through the
+> *generic* `0x0080005D` / `0x0080005F` path like any other object, so
+> **these events are not a character hook** — character animation and
+> lifecycle run through an entirely separate mechanism (see
+> [bridge-character-system.md](bridge-character-system.md)). All four events
+> are consumed by `RadarScope::SetObjectUpdate`, registered at
+> `05_game_mission.c:1662`.
+>
+> The addresses and control flow documented below were always correct; only
+> the class-ID *label* was wrong. This is the same failure mode recorded for
+> the multiplayer flag bytes in `CLAUDE.md` — a v5 `status: verified` stamp
+> attests to addresses, not to semantics.
 
 Reference for the TGSet class family — what a "set" is in BC's engine, who
 owns it, how it mutates, and what crosses the wire when sets change.
@@ -290,8 +317,8 @@ continues). These are the slots load-bearing for set lifecycle and protocol.
 | 12-18 | +0x30-+0x48 | various | (TG event dispatch) | inherited |
 | 19 | +0x4C | 0x0040D9F0 | (returns DAT_0097E7C0) | possibly GetEventTable |
 | 20 | +0x50 | 0x006D9240 | (inherited base) | |
-| **21** | **+0x54** | **0x0040EC90** | **EnterSet** | adds object; posts 0x0080005C (Character) or 0x0080005D (Object) |
-| **22** | **+0x58** | **0x0040F070** | **ExitSet** | removes object; posts 0x0080005E (Character) or 0x0080005F (Object) |
+| **21** | **+0x54** | **0x0040EC90** | **EnterSet** | adds object; posts 0x0080005C (Torpedo) or 0x0080005D (any other object) |
+| **22** | **+0x58** | **0x0040F070** | **ExitSet** | removes object; posts 0x0080005E (Torpedo) or 0x0080005F (any other object) |
 | 23 | +0x5C | 0x0040F8C0 | (DestroyObject from set?) | not decoded |
 | 24 | +0x60 | 0x0040FFB0 | | not decoded |
 | 25 | +0x64 | 0x004107D0 | | not decoded |
@@ -412,7 +439,7 @@ Steps:
   5. Update spatial hash via FUN_0040B220 (calls object->vtable[+0xB8](this)).
   6. Set this+0xF0 = 1 (proximity-enable flag).
   7. Post event:
-       if object->IsA(0x8009) == true (Character): event ID 0x0080005C
+       if object->IsA(0x8009) == true (Torpedo): event ID 0x0080005C
        else: event ID 0x0080005D (object enter)
      Allocated as 0x28-byte TGEvent via FUN_00717B70(0x28)+FUN_00718010+FUN_006D5C00.
      Target = object; posted via TGEventManager.
@@ -424,7 +451,7 @@ Steps:
 Input:  this (TGSet*), objectID
 Steps:
   1. obj = TGSceneGraph__GetObjectByID(0, objectID).
-  2. If obj->IsA(0x8009) == true (Character): post 0x0080005E via 0x38-byte TGObjPtrEvent (vtable 0x008887AC).
+  2. If obj->IsA(0x8009) == true (Torpedo): post 0x0080005E via 0x38-byte TGObjPtrEvent (vtable 0x008887AC).
      else: post 0x0080005F (object exit).
   3. Remove obj from this+0x20 (object->name map) and this+0x80 hash.
   4. Find obj in cameras[] (+0x48) — if matched, release via vtable+0xA0.
@@ -549,7 +576,7 @@ Out of scope for headless servers, but useful context:
 - **Both sides must agree on the set name catalog.** Wire format only carries the set name; both ends must already have registered a set under that name. Stock pre-registers "bridge" and "warp" via lazy create / save restore; mission scripts add the rest at mission init.
 - **Validation gates are useful precedent.** The handler at `0x006A05E0` rejects: non-existent objects (replies 0x1E), non-Ship objects (silent drop), ships without warp engines, warp engines already in transit, and unknown set names. A clean-room implementation should preserve these to avoid client desync paths.
 - **"Bridge" and "warp" persist across teardown.** The shutdown path at `FUN_00408930` re-installs them after the dtor loop. OpenBC bootstrap should ensure both exist at session start.
-- **Cut savegame code references this system.** `DEAD_Ship_SaveCheckpoint` at `0x005B0FA0` (see [targeting-system.md](targeting-system.md)) was a partner to TGSet_Save/Load; the savegame path was cut from the shipping build but the TGSet half remains hooked.
+- **Savegame/stream-serialization code references this system.** The ship-state serializer at `0x005B0FA0` (see [targeting-system.md](targeting-system.md)) is a partner to TGSet_Save/Load. ⚠️ **Corrected 2026-07-14:** this function was previously called `DEAD_Ship_SaveCheckpoint` and asserted to be cut, dead code with zero callers. That claim rested on a byte-pattern search for *direct* calls, which cannot see **vtable dispatch** — and the function sits in a live chain of virtual Save overrides. Whether the savegame feature shipped is still an open question, but "dead code" is unearned.
 
 ## Open Questions
 

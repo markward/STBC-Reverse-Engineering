@@ -1,0 +1,14 @@
+# Project Utopia — matching decompilation of Star Trek: Bridge Commander.
+#
+# Target is PINNED by hash. A matching decomp is defined relative to exactly one
+# binary; silently scoring against a different variant would corrupt everything.
+#
+# The target is the retail/no-CD build (214c7978…), NOT the demo (127cc1c…). The
+# demo is a link-diff oracle only — see decomp/LINK-ORDER-FINDINGS.md.
+targets:
+  STBC:
+    filename: stbc.exe
+    source-root: .
+    hash:
+      sha256: f2e2a7daf7b8b6bfae72c81c5810d3e6ee9c5575383e1d6eb5c7c63c3a383fbc
+      # md5 214c7978057557d51ba61881e3b4dc8c  (cross-check)

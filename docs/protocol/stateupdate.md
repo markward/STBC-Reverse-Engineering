@@ -54,7 +54,7 @@ evidence:
     function: Ship__WriteStateUpdate
     completeness: 0.0
     confidence: high
-    note: "Resolves the pre-v5 wire-format-vs-validation conflation. Anti-cheat hash is dead code in stock MP gameplay - see subsystem-integrity-hash.md."
+    note: "CORRECTED 2026-07-14 — the wire-format-vs-validation split stands, but the ROLE LABELS were wrong. DAT_0097FA8A is IsHost, not IsMultiplayer. So `bIsSinglePlayer` (!DAT_0097FA8A) actually means I-AM-A-CLIENT: every client emits the hash, the host validates it. The gates are COMPLEMENTS, so the anti-cheat is LIVE in stock MP, NOT dead code. See subsystem-integrity-hash.md (re-audited 2026-07-14)."
   - claim: "Subsystem WriteState formats (vtable+0x70) are three distinct implementations: Format 1 Base ShipSubsystem at 0x0056D320 (writes a condition byte + recurses children); Format 2 PoweredSubsystem at 0x00562960 (Format 1 + a bit-gated powerPct byte); Format 3 PowerSubsystem at 0x005644B0 (Format 1 + two battery-percentage bytes). Format 3 ALWAYS writes both battery bytes regardless of isOwnShip; Format 2 omits the powerPct byte when isOwnShip == 1."
     address: 0x005644b0
     function: PowerSubsystem__WriteState
@@ -72,12 +72,12 @@ evidence:
     completeness: 0.0
     confidence: high
     note: "Resolves pre-v5 'weapon linked list at ship+0x284' wording. The list is the subsystem list; weapons are a filtered view via the IsWeaponType vtable lookup."
-  - claim: "Flags 0x20 (SUB) and 0x80 (WPN) are mutually exclusive in MP per the player-count gate at FUN_006A2650. The sender first decides isMultiplayer (DAT_0097FA8A) and friendlyFire (DAT_0097FAA2); if MP+FF, it then checks (host ? playerCount > 1 : playerCount > 2) - if true, subsystems are skipped. The combination produces 0x20-only on S->C and 0x80-only on C->S in the stock topology. Cross-source: stock-dedi packet traces show 10,459 C->S packets carrying 0x80 / 0 with 0x20, 19,997 S->C packets carrying 0x20 / 0 with 0x80 (100% disjoint)."
+  - claim: "Flags 0x20 (SUB) and 0x80 (WPN) are mutually exclusive in MP per the player-count gate at FUN_006A2650. The sender first decides **IsHost** (DAT_0097FA8A -- NOT 'isMultiplayer') and friendlyFire (DAT_0097FAA2); if host+FF, it then checks (dedicated-server ? playerCount > 1 : listen-host ? playerCount > 2), the split being on DAT_0097FA88 (HasLocalPlayer) - if true, subsystems are skipped. The combination produces 0x20-only on S->C and 0x80-only on C->S in the stock topology. Cross-source: stock-dedi packet traces show 10,459 C->S packets carrying 0x80 / 0 with 0x20, 19,997 S->C packets carrying 0x20 / 0 with 0x80 (100% disjoint)."
     address: 0x006a2650
     function: (subsystem-vs-weapon dispatch gate)
     completeness: high
     confidence: high
-    note: "Resolves the pre-v5 'CLIENT-side DAT_0097fa8a differs' speculation. No client/host IsMultiplayer mismatch is required; the player-count gate accounts for the trace ratios naturally."
+    note: "CORRECTED 2026-07-14 — the trace ratios are explained more simply than this claim allows: DAT_0097FA8A is IsHost, and 0x20/0x80 are ROLE-DETERMINED, not negotiated (clients always set 0x80 and never 0x20; hosts vice-versa). The player-count gate is real but SECONDARY, and it does not skip subsystems outright — it skips them UNLESS the 1.0s force-send timer is up. Net effect on a populated dedicated server: subsystem updates DEGRADE TO ~1 Hz rather than stopping."
   - claim: "Speed encoding (flag 0x10): `||vel||` from FUN_005A05A0 (Ship::GetVelocity) computed as sqrt of sum-of-squares; sign-flipped to negative when FUN_005AC4F0 (Ship::IsReversing) returns nonzero (returns 1 when `vel . fwd < 0`); then CF16-encoded to 2 wire bytes. Cloak state (flag 0x40) is a single bit read from `ship[+0x2DC]+0x9C` (the cloak device subsystem status byte)."
     address: 0x005a05a0
     function: Ship::GetVelocity
@@ -88,7 +88,7 @@ evidence:
     function: (global threshold)
     completeness: low
     confidence: low
-    note: "The threshold value itself remains uncited in this pass. Likely ~1.0 seconds. ~934 xrefs project-wide complicate single-source-of-truth pinning. Carried as OQ5."
+    note: "OQ5 CLOSED at the value level 2026-07-14: the decompiled sender shows the literal 1.0 at BOTH force-send sites (the absolute-position resend timer and the force-all-fields timer). The DAT_ symbol remains hard to pin (~934 xrefs) but the VALUE is no longer in question."
   - claim: "Per-peer tracker context (pTrackerCtx in plate comment) holds the round-robin cursor at +0x30, the start_index at +0x34, and an inferred per-weapon delta-dedup hash table at +0x40 (entry stride 0xC bytes). Tracker is identified by a pair of fields at +0x08 and +0x0C used as match keys; layout suggests TargetPeerContext."
     address: null
     function: Ship__WriteStateUpdate
@@ -187,19 +187,27 @@ the cloak bit gets consumed as if it were the start_index byte for subsystems.
   (nothing additional)
 ```
 
-The wire format is `[3 floats][1 bit][optional 2 hash bytes]` **unconditionally**. The
-sender emits the bit=1 path only when `bIsSinglePlayer == true` (BL reloaded from
-`[ESP+0x23]` at disasm site `0x005B1C76`, where the slot holds `!DAT_0097FA8A`). In
-multiplayer the sender emits bit=0 and writes no hash bytes; in single-player it emits
-bit=1 followed by the 2 hash bytes.
+The wire format is `[3 floats][1 bit][optional 2 hash bytes]` **unconditionally**.
 
-The receiver **always** reads the bit and (if set) the 2 hash bytes. Only when
-`DAT_0097FA8A != 0` (multiplayer) does it then compute the local hash via
-`ComputeSubsystemHash(this+0x27C)` at `0x005B5EB0` and XOR-fold-compare with the received
-hash. On mismatch it posts `ET_BOOT_PLAYER` (0x008000F6) which kicks the player.
-[v5-validated 2026-05-28]
+> [!WARNING]
+> **Corrected 2026-07-14. `DAT_0097FA8A` is `IsHost`, not `IsMultiplayer`/`IsSinglePlayer`.** The gate
+> variable this doc called `bIsSinglePlayer` (`!DAT_0097FA8A`) actually means **"I am a client."**
 
-In stock MP gameplay the sender always emits bit=0, so this anti-cheat path is dead code.
+The sender emits the bit=1 path when `!DAT_0097FA8A` — i.e. **when it is a CLIENT**. So in stock
+multiplayer, **every client emits the hash** on every absolute-position update, and a **host** emits
+bit=0. (The old reading — "only in single-player" — is backwards: single-player sets `DAT_0097FA8A` to
+**1**, so an SP session takes the bit=0 path.)
+
+The receiver **always** reads the bit and (if set) the 2 hash bytes — so the stream stays aligned
+regardless of role. Only when `DAT_0097FA8A != 0` — i.e. **only the HOST** — does it then compute the
+local hash via `ComputeSubsystemHash(this+0x27C)` at `0x005B5EB0` and XOR-fold-compare against the
+received value. On mismatch it posts `ET_BOOT_PLAYER` (0x008000F6), kicking the player.
+
+**The two gates are exact complements (client emits, host validates), so the anti-cheat is LIVE in
+stock multiplayer — not dead code.** Because flag 0x01 is force-set whenever the last absolute-position
+send is older than 1.0 s, the hash is re-validated **at least once per second, per ship**.
+[corrected 2026-07-14]
+
 See [subsystem-integrity-hash.md](subsystem-integrity-hash.md) for the canonical
 dead-in-MP analysis.
 

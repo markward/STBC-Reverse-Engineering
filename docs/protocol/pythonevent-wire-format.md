@@ -87,7 +87,7 @@ evidence:
     function: MultiplayerGame_Ctor
     completeness: 70
     confidence: high
-    note: "Decompile: 0x008000DF/0x00800074/0x00800075 → 0x006A1150 (gated on DAT_0097fa8a!=0). 0x0080004E → 0x006A1240 (unconditional registration; handler internally branches on g_IsMultiplayer)"
+    note: "Decompile: 0x008000DF/0x00800074/0x00800075 → 0x006A1150 (gated on DAT_0097fa8a!=0). 0x0080004E → 0x006A1240 (unconditional registration; handler internally branches on **IsHost**: set -> serialize + broadcast to "NoMe"; clear -> apply the host's Lifetime locally and play the explosion)"
   - claim: "Stream vtable @ 0x00895C58 slot map confirms +0x60/+0x64/+0x6C/+0x70/+0x74 read/write 4 raw bytes each (NOT bit-packed)"
     address: 0x00895C58
     function: null
@@ -573,7 +573,7 @@ constructor (`0x0069E590`) for three event types:
 | `0x00800074` | ET_REPAIR_COMPLETED | Subsystem condition reached max (repair finished) |
 | `0x00800075` | ET_REPAIR_CANNOT_BE_COMPLETED | Subsystem destroyed while queued (condition ≤ 0.0) |
 
-**Registration gate**: Only registered when `DAT_0097FA8A != 0` (i.e., `g_IsMultiplayer`
+**Registration gate**: Only registered when `DAT_0097FA8A != 0` — i.e. **only on the HOST** (`0x0097FA8A` is `IsHost`, not `IsMultiplayer`; the shipped symbol `MultiplayerGame::HostEventHandler` says so outright). Clients never register it and never forward repair events. (`g_IsHost`
 truthy).
 
 **Behavior** (from raw disasm — function is undefined in DB but disasm walks cleanly):
@@ -595,19 +595,28 @@ HostEventHandler(MultiplayerGame* this, TGEvent* event):
 
 Handles ship destruction events. Registered for `0x0080004E` (ET_OBJECT_EXPLODING).
 
-**Dual path** (also from raw disasm):
+**Dual path** — a **HOST/CLIENT** split, not an MP/SP one (raw disasm; the flag at `0x006A124E` is
+**`IsHost`**, `0x0097FA8A`):
 
-- **Multiplayer path** (entered at `0x006A126A`): byte-identical to
-  HostEventHandler — serialize event with opcode 0x06, send reliably to "NoMe"
-  group via `SendTGMessageToGroup` at `0x006B4DE0`.
-- **Single-player path** (entered at `0x006A131B`):
-  `FLD [event+0x2C]; FSTP [ship+0x14C]` (copies the lifetime float into the ship
-  object), then calls `FUN_005AC250` which invokes
-  `Effects.ObjectExploding(ship)` via Python.
+- **Host path** (`IsHost != 0`, entered at `0x006A126A`): byte-identical to HostEventHandler —
+  serialize the event with opcode `0x06` and send reliably to the `"NoMe"` group via
+  `SendTGMessageToGroup` (`0x006B4DE0`). **The host is the PRODUCER of the ship-death message.**
+- **Client path** (`IsHost == 0`, entered at `0x006A131B`):
+  `FLD [event+0x2C]; FSTP [ship+0x14C]` copies the host's rolled explosion **Lifetime** into the ship,
+  then `FUN_005AC250` invokes `Effects.ObjectExploding(ship)` via Python. **The client is the CONSUMER:**
+  this branch runs when the client re-posts the `ET_OBJECT_EXPLODING` it deserialized out of an inbound
+  opcode-`0x06` message. **This is the mechanism that makes every client's explosion last exactly as
+  long as the host's.**
 
-**Registration gate**: Always registered (not gated on multiplayer at registration).
-The handler internally checks `g_IsMultiplayer` (`MOV AL, [0x97FA8A]; TEST AL,AL;
-JZ`) to select the path.
+> [!CAUTION]
+> **Corrected 2026-07-14.** The second branch was previously labeled the *"Single-player path"*. It is
+> the **client** path — and it is the one branch **single-player can never reach**: SP sets
+> `IsHost = 1`, so SP takes the *host* branch, immediately finds `DAT_0097FA78` (TGWinsockNetwork)
+> NULL at `0x006A1274`, and returns having done nothing. **In genuine single-player this handler is
+> inert.** The old reading dismissed load-bearing MP replication code as SP-only.
+
+**Registration gate**: Always registered (not gated at registration). The handler internally checks
+**`IsHost`** (`MOV AL, [0x97FA8A]; TEST AL,AL; JZ`) to select the path.
 
 ## Two Receiver Paths
 
@@ -714,7 +723,7 @@ messages** — one per damaged subsystem on each ship. The complete chain:
 6. RepairSubsystem::HandleHitEvent (0x005658D0) catches ET_SUBSYSTEM_HIT:
    a. Calls FUN_00565900 (AddSubsystemToRepairList)
    b. Adds to repair queue (rejects duplicates)
-   c. If successful AND g_IsHost!=0 AND g_IsMultiplayer!=0:
+   c. If successful AND **GameLive**!=0 (0x0097FA89) AND **IsHost**!=0 (0x0097FA8A): — i.e. only the host, and only in a live MP game, ever posts this event, which is exactly why HostEventHandler is host-only:
       → Posts ET_ADD_TO_REPAIR_LIST (0x008000DF)
 
 7. HostEventHandler (0x006A1150) catches ET_ADD_TO_REPAIR_LIST:
@@ -776,9 +785,9 @@ unconditionally — the handler decides MP vs SP internally.
 
 | Event | Handler | Gate |
 |-------|---------|------|
-| 0x008000DF (ADD_TO_REPAIR_LIST) | HostEventHandler (0x006A1150) | `g_IsMultiplayer != 0` |
-| 0x00800074 (REPAIR_COMPLETED) | HostEventHandler (0x006A1150) | `g_IsMultiplayer != 0` |
-| 0x00800075 (REPAIR_CANNOT_BE_COMPLETED) | HostEventHandler (0x006A1150) | `g_IsMultiplayer != 0` |
+| 0x008000DF (ADD_TO_REPAIR_LIST) | HostEventHandler (0x006A1150) | **`IsHost != 0`** (host only) |
+| 0x00800074 (REPAIR_COMPLETED) | HostEventHandler (0x006A1150) | **`IsHost != 0`** (host only) |
+| 0x00800075 (REPAIR_CANNOT_BE_COMPLETED) | HostEventHandler (0x006A1150) | **`IsHost != 0`** (host only) |
 | 0x0080004E (OBJECT_EXPLODING) | ObjectExplodingHandler (0x006A1240) | (always; handler checks internally) |
 
 ### ShipClass Static Registration (0x005AB7C0)

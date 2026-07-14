@@ -1,0 +1,19 @@
+[ActiveNet]
+Cmdline=
+Name=Star Trek: Bridge Commander Demo
+Run=stbc.exe
+SessionType=
+Platform=1
+Language=1
+Version=60.3
+ShellOpts=
+
+[Version Info]
+Version=1.0
+Branch=0.0
+QA=2564
+               
+[Product Info]
+ProductID=stbcw98
+ProductName=Star Trek: Bridge Commander Demo
+WebReg=http://cgi.activision.com/cgi/webreg/webreg

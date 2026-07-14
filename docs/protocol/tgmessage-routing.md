@@ -61,7 +61,7 @@ evidence:
     function: TGWinsockNetwork_SendToGroup_Iterate
     completeness: high
     confidence: high
-  - claim: "`NoMe` group-name string at 0x008E5528 and `Forward` group-name string at 0x008D94A0 are both built by `MultiplayerGame_Ctor` at 0x0069E590 (string xrefs at 0x0069E6FA for `NoMe`-creation site and 0x0069E716 for `Forward`-creation site). They are NOT created by Python - Python only calls SendTGMessageToGroup against them. Group construction is gated on `DAT_0097FA8A` (g_IsMultiplayer) AND `DAT_0097FA78` (TGWinsockNetwork singleton) being non-zero."
+  - claim: "`NoMe` group-name string at 0x008E5528 and `Forward` group-name string at 0x008D94A0 are both built by `MultiplayerGame_Ctor` at 0x0069E590 (string xrefs at 0x0069E6FA for `NoMe`-creation site and 0x0069E716 for `Forward`-creation site). They are NOT created by Python - Python only calls SendTGMessageToGroup against them. Group construction is gated on `DAT_0097FA8A` (**IsHost** — so the groups exist ONLY on the host; a client's group table is empty) AND `DAT_0097FA78` (TGWinsockNetwork singleton) being non-zero."
     address: 0x0069e590
     function: MultiplayerGame_Ctor
     completeness: 5.39
@@ -502,7 +502,7 @@ it; that's wrong - Python only **uses** it.
 - Group-name string `NoMe` at `0x008E5528`.
 - Group-name string `Forward` at `0x008D94A0`.
 - Both built by `MultiplayerGame_Ctor` (string xrefs at `0x0069E6FA` and `0x0069E716`).
-- Construction gated on `DAT_0097FA8A` (g_IsMultiplayer) AND `DAT_0097FA78`
+- Construction gated on `DAT_0097FA8A` (**IsHost** — so the groups exist ONLY on the host; a client's group table is empty) AND `DAT_0097FA78`
   (TGWinsockNetwork singleton) being non-zero.
 - Each group is a 0x14-byte struct with vtable `PTR_FUN_00894684`, registered on
   `network+0xF4` via `FUN_006B70D0`.

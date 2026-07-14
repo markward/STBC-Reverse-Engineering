@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(objdump *)",
+      "Bash(claude mcp list)",
+      "Bash(/Users/mward/.claude/plugins/cache/claude-plugins-official/superpowers/*/skills/subagent-driven-development/scripts/review-package*)",
+      "Bash(\"/Users/mward/.claude/plugins/cache/claude-plugins-official/superpowers/*/skills/subagent-driven-development/scripts/review-package\"*)",
+      "Bash(\"$SKILL/scripts/review-package\"*)",
+      "Bash(\"$SK/scripts/review-package\"*)",
+      "Bash(/Users/mward/.claude/plugins/cache/claude-plugins-official/superpowers/*/skills/subagent-driven-development/scripts/task-brief*)",
+      "Bash(\"/Users/mward/.claude/plugins/cache/claude-plugins-official/superpowers/*/skills/subagent-driven-development/scripts/task-brief\"*)",
+      "Bash(\"$SKILL/scripts/task-brief\"*)",
+      "Bash(\"$SK/scripts/task-brief\"*)",
+      "mcp__ghidra",
+      "mcp__context7",
+      "Bash(./venv/bin/python -c ' *)",
+      "Bash(./venv/bin/python s4vt2.py)",
+      "Bash(./venv/bin/python *)",
+      "Bash(python3 *)",
+      "Bash(dd if=stbc.exe *)",
+      "Bash(./venv/bin/python rawdis.py 0x00812D50 0x50)",
+      "Bash(./venv/bin/python rawdis.py 0x00578B4B 0xF0)",
+      "Bash(/private/tmp/claude-501/-Users-mward-Documents-Projects-STBC-Reverse-Engineering-1/bf7479f5-6fae-4d52-aafd-3e6309fbd412/scratchpad/venv/bin/python -)",
+      "Bash(7z i *)"
+    ]
+  }
+}

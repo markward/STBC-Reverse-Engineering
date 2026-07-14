@@ -4,829 +4,590 @@
 title: Self-Destruct Complete Pipeline Analysis
 type: reference + explanation
 audience: re-engineer
-validated: 2026-05-28
+validated: 2026-07-14
 methodology: FUNCTION_DOC_WORKFLOW_V5
 binary:
   name: stbc.exe
   size: 6182400
   base: 0x00400000
-status: partial
+status: verified
 evidence:
-  - claim: "TopWindow::SelfDestructHandler at 0x0050D070 — body size 0x0DB (219 bytes), ends 0x0050D14B. Bare code in Ghidra prior to this session; function created this pass."
+  - claim: "0x005AF5F0 is ShipClass::DestroySystem(ShipSubsystem*), __thiscall — NOT a self-destruct-specific 'DoDamageToSelf'. Ground truth: the SWIG wrapper swig_ShipClass_DestroySystem @0x0060BEE0 tail-calls it with (ship, subsystem)."
+    address: 0x005AF5F0
+    function: ShipClass__DestroySystem
+    confidence: high
+    note: "C1 (2026-07-14). Ghidra types it __cdecl and drops `this`; the 2026-05-28 pass read that artifact as a genuine 1-arg signature and invented a `subsystem+0x40 parent backref` to explain the missing ship. Both are retracted. The ship arrives in ECX from the caller."
+  - claim: "ship+0x2C4 is the HULL, not the PowerSubsystem. Ground truth: swig_ShipClass_GetHull @0x00609F70 returns *(ship+0x2C4)."
+    address: 0x00609F70
+    function: swig_ShipClass_GetHull
+    confidence: high
+    note: "C2 (2026-07-14). Agrees with docs/gameplay/hull-subsystem.md (HullClass 0x8027 at ship+0x2C4) and docs/gameplay/damage-system.md, both of which already had this right. The prior doc's 'self-destruct one-shots the reactor, which cascades' thesis is FALSE and is deleted — it one-shots the hull. Its supporting cite to 'power-system.md C1' was FABRICATED: power-system.md never mentions ship+0x2C4. See OQ4."
+  - claim: "0x005AF4A0 is the general-purpose ShipClass::DamageSystem(subsystem, float damage, attacker, int forceKill). SWIG wrapper swig_ShipClass_DamageSystem @0x0060BDE0 parses format string \"OOf|Oi\"."
+    address: 0x005AF4A0
+    function: ShipClass__DamageSystem
+    confidence: high
+    note: "C3 (2026-07-14). Not a self-destruct 'inner'. It is the shared damage primitive reached by weapons, collisions and AoE. Reconciles with docs/gameplay/damage-system.md, which already named it DamageSystem."
+  - claim: "DestroySystem(sys) is exactly DamageSystem(sys, sys->GetMaxCondition(), attacker=NULL, forceKill=1). Self-destruct therefore == DamageSystem(hull, hull->GetMaxCondition(), NULL, 1)."
+    address: 0x005AF5F0
+    confidence: high
+    note: "This is byte-for-byte the same operation as the commented-out Python PlayerSelfDestruct prototype and as PlainAI/SelfDestruct.py. The prior doc's claim that the C++ path is 'more thorough' than the Python one is retracted — they are the same call."
+  - claim: "ShipClass::Die at 0x005AFEA0 fires only when the damaged subsystem IsCritical(). 0x0056C330 is ShipSubsystem::IsCritical (property+0x24), NOT 'IsDead'."
+    address: 0x005AFEA0
+    function: ShipClass__Die
+    confidence: high
+    note: "C5 (2026-07-14). The prior doc omitted the IsCritical gate entirely. It is the sole predicate that converts subsystem destruction into ship death — and it is the reason self-destruct must target the hull rather than any convenient subsystem."
+  - claim: "ship+0x14C is DamageableObject::LifeTime (a death countdown in seconds), NOT hull HP. DAT_008E5C18 = FLT_MAX is its 'not dying' sentinel: FLT_MAX means ALIVE, a finite value means DYING."
+    address: 0x008E5C18
+    confidence: high
+    note: "C6 (2026-07-14). Ground truth: swig_DamageableObject_IsDying evaluates exactly `*(float*)(obj+0x14C) < DAT_008E5C18`. The 2026-05-28 'C2' correction had the polarity INVERTED (it claimed hullHP is overwritten TO FLT_MAX once dying). No code writes FLT_MAX to mark a ship dying; the only FLT_MAX writes are the ctor and the post-explosion reset."
+  - claim: "ObjectExplodingEvent (0x30 bytes, vtable 0x0088A178) field map: +0x10 = event type 0x0080004E, +0x0C = destination (the dying ship), +0x28 = FiringPlayerID, +0x2C = Lifetime (float)."
+    address: 0x005AFEA0
+    confidence: high
+    note: "C7 (2026-07-14). Field names from SWIG (ObjectExplodingEvent_Set/GetFiringPlayerID, Set/GetLifetime). The prior doc's 'event+0x2C = hullHP' is retracted — it is the explosion Lifetime."
+  - claim: "The 9.5s explosion duration is NOT a constant. Python Effects.ObjectExploding rolls GetRandomNumber(100)/10.0 + 5.0 — a uniform random lifetime in [5.0, 15.0) in 0.1s steps — and writes it to ship+0x14C, which ShipClass::Die then copies into event+0x2C."
+    address: 0x005AC250
+    confidence: high
+    note: "C8 (2026-07-14). 9.5f / 0x41180000 appears nowhere in this path in the corpus. '9.5' was one random sample the 2026-02-21 trace happened to capture, which the prior doc then enshrined as stock behavior and as an OpenBC fix target."
+  - claim: "ET_OBJECT_EXPLODING (0x0080004E) is handled by MultiplayerGame::ObjectExplodingHandler at 0x006A1240, registered UNCONDITIONALLY on both host and client — not by HostEventHandler at 0x006A1150."
+    address: 0x006A1240
+    function: MultiplayerGame__ObjectExplodingHandler
+    confidence: high
+    note: "C9 (2026-07-14). HostEventHandler (0x006A1150) is bound only to event types 0x008000DF / 0x00800074 / 0x00800075, inside the host-only registration block. Both bodies are Ghidra holes and were recovered by raw PE disassembly."
+  - claim: "TopWindow::SelfDestructHandler at 0x0050D070 reads exactly TWO globals: 0x0097FA89 (GameLive) and 0x0097FA8A (IsHost). 0x0097FA88 is never touched. Body 0x0050D070-0x0050D14A inclusive (0xDB = 219 bytes), __thiscall, ret 4."
     address: 0x0050D070
     function: TopWindow__SelfDestructHandler
     confidence: high
-    note: "Created this session as `TopWindow__SelfDestructHandler`. Three execution paths (SP, MP host, MP client) verified against disassembly."
-  - claim: "HostMsgHandler (opcode 0x13) at 0x006A01B0 — reads sender connection ID from TGBufferStream field at offset 0x0C, looks up ship via GetShipFromPlayerID, calls DoDamageToSelf(ship+0x2C4) passing the PowerSubsystem ptr."
+    note: "C10 (2026-07-14). The prior doc's evidence block asserted a three-global gate. The three-PATH narrative survives; the flag names and the global count did not."
+  - claim: "The offline-path guard reads UtopiaApp (0x009A09D0) +0x8C and bails when the value is 2 or 3. This is UtopiaModule::IsGamePaused() inlined — swig_UtopiaModule_IsGamePaused @0x005E8DC0 is literally that predicate. It is a PAUSE guard, not a 'TestMenuState' guard, and it exists only on the offline path."
+    address: 0x009A09D0
+    confidence: high
+    note: "C11 (2026-07-14). Consistent with the CLAUDE.md correction that 0x009A09D0 is the UtopiaApp singleton and +0x8C is pause state."
+  - claim: "Opcode 0x13 payload is 1 byte (the opcode). TGMessage alloc 0x40 at 0x0050D0A1; opcode byte written at 0x0050D0CE; host connection ID read from network+0x20 at 0x0050D0D8; directed send via 0x006B4C10."
+    address: 0x0050D070
+    confidence: high
+  - claim: "The 0x13 message is UNRELIABLE — but not because of the trailing 0 argument to SendTGMessage. Reliability lives on the message (TGMessage+0x3A = reliable, +0x3B = ordered); the base TGMessage ctor at 0x006B82A0 leaves both 0 and this handler never overrides them."
+    address: 0x006B82A0
+    confidence: high
+    note: "C12 (2026-07-14). Every derived TGMessage subclass ctor sets reliable=1; self-destruct uses the raw base class. Consequence: a dropped self-destruct request is never retransmitted, never ACKed, and the sender gets no confirmation."
+  - claim: "The sender's identity is read from TGMessage+0x0C, not from a TGBufferStream. MultiplayerGame_ReceiveMessage passes *(TGEvent+0x28) — the TGMessage container — to the handler."
     address: 0x006A01B0
     function: HostMsgHandler
     confidence: high
-    note: "Cross-anchored with power-system.md C1 (PowerSubsystem at ship+0x2C4)."
-  - claim: "DoDamageToSelf at 0x005AF5F0 — single-arg signature `float10(subsystem*)`. 5 xrefs confirmed: 0x0050D132, 0x006A01D3, 0x005AFD56, 0x006A0E18, 0x005B355B."
+  - claim: "OQ1 CLOSED. FUN_005AF5F0 has SIX call sites, not five. The three previously-unidentified 'bare code' sites are: 0x005AFD56 (a ShipClass destruct executor), 0x005B355B (the DestroyBrokenSystems sweep, gated on ship+0x2EB), and 0x006A0E18 (MultiplayerGame::DeletePlayerHandler, registered at 0x006A0CA0). The sixth is the SWIG wrapper at 0x0060BF64."
     address: 0x005AF5F0
-    function: DoDamageToSelf
     confidence: high
-    note: "Clar1 — prior doc claimed 2-arg `__thiscall(ship*, powerSubsystem*)`. Binary is 1-arg (subsystem*); ship is recovered inside DoDamageToSelf_Inner via subsystem+0x40 parent backref."
-  - claim: "DoDamageToSelf_Inner at 0x005AF4A0 — 5-param `(ship*, subsystem*, float damageAmount, int* attacker, char force_kill)`. Body 0x005AF4A0-0x005AF5E6."
-    address: 0x005AF4A0
-    function: DoDamageToSelf_Inner
-    confidence: high
-  - claim: "ShipDeathHandler at 0x005AFEA0 — creates ET_OBJECT_EXPLODING event (type 0x0080004E) with hullHP (read from ship+0x14C) written to event+0x2C."
-    address: 0x005AFEA0
-    function: ShipDeathHandler
-    confidence: high
-    note: "Clar2 — prior doc said `dest = ship`. Asm sets event+0x28 = attacker_ship_id (or 0 when attacker NULL), event+0x2C = hullHP. Wire format claim resolves correctly at the wire layer; in-memory description was hand-wavy."
-  - claim: "String \"TopWindow::SelfDestructHandler\" at 0x008E2354 (debug name for handler registration)"
+    note: "None of the three is a 'damage cascade' as the prior doc's inferred labels guessed."
+  - claim: "String \"TopWindow::SelfDestructHandler\" at 0x008E2354; \"SELF_DESTRUCT_REQUEST_MESSAGE\" at 0x00952F44; \"ET_INPUT_SELF_DESTRUCT\" at 0x00953920 (event type 0x008001DD)."
     address: 0x008E2354
     confidence: high
-    note: "Bytes byte-confirmed: 54 6f 70 57 69 6e 64 6f 77 3a 3a 53 65 6c 66 44 65 73 74 72 75 63 74 48 61 6e 64 6c 65 72 00 00."
-  - claim: "String \"SELF_DESTRUCT_REQUEST_MESSAGE\" at 0x00952F44 (SWIG constant name for opcode 0x13)"
-    address: 0x00952F44
+  - claim: "DAT_00888B54 = 0.0f (DestroySystem NULL-subsystem return). DAT_00888A78 = 0.01f (used twice in DamageSystem: the 1% Invincible clamp and the additive epsilon on the disabled-percentage floor)."
+    address: 0x00888A78
     confidence: high
-  - claim: "String \"ET_INPUT_SELF_DESTRUCT\" at 0x00953920 (event type 0x008001DD)"
-    address: 0x00953920
-    confidence: high
-  - claim: "DAT_00888B54 = 0.0f (used as DoDamageToSelf early-return-NULL return value)"
-    address: 0x00888B54
-    confidence: high
-  - claim: "DAT_008E5C18 = FLT_MAX (0x7F7FFFFF; raw bytes ff ff 7f 7f). Used as **dying-sentinel reentrancy guard** at ShipDeathHandler — `hullHP < FLT_MAX` means \"ship not yet sentinel-marked / still alive\". Once a ship enters dying state, hullHP is overwritten to FLT_MAX as a flag, preventing OBJECT_EXPLODING reentry."
-    address: 0x008E5C18
-    confidence: high
-    note: "C2 — corrects prior doc's \"some threshold\" framing. Cross-anchored with protocol leaf #18 (objnotfound-requestobj-enterset) which uses the same FLT_MAX sentinel pattern for DamageableObject HP slot."
-  - claim: "Opcode 0x13 payload is 1 byte (just the opcode). Disasm at 0x0050D0CE: `MOV byte ptr [ESP+0x17], 0x13`, then `PUSH 0x1` (size), `PUSH EAX` (ptr), CALL FUN_006B84D0 (TGMessage BufferCopy)."
-    address: 0x0050D0CE
-    function: TopWindow__SelfDestructHandler
-    confidence: high
-  - claim: "TGMessage allocation size 0x40 bytes at 0x0050D0A1 (`PUSH 0x40` prior to NiAlloc call)."
-    address: 0x0050D0A1
-    function: TopWindow__SelfDestructHandler
-    confidence: high
-  - claim: "Host connection ID read from network+0x20 at 0x0050D0D8: `MOV ECX, dword ptr [EDI + 0x20]`."
-    address: 0x0050D0D8
-    function: TopWindow__SelfDestructHandler
-    confidence: high
-  - claim: "Event-type registration: `FUN_006d92b0(&DAT_00987878, 0x8001DD, \"TopWindow::SelfDestructHandler\")` inside FUN_0050CA50."
-    address: 0x0050CA50
-    confidence: high
-  - claim: "Name→code binding: `FUN_006da130(&LAB_0050D070, \"TopWindow::SelfDestructHandler\")` inside FUN_0050C8B0."
-    address: 0x0050C8B0
-    confidence: high
-  - claim: "HostMsgHandler reads sender connection ID from pStream->dwField_0x0C (TGBufferStream field 0x0C carries embedded sender connection ID). Then HostMsgHandler calls `FUN_005af5f0(*(undefined4 *)(ship + 0x2c4))` — passes ship+0x2C4 (PowerSubsystem ptr per power-system.md C1)."
-    address: 0x006A01B0
-    function: HostMsgHandler
-    confidence: high
-  - claim: "DoDamageToSelf passes attacker=NULL and force_kill=1 to DoDamageToSelf_Inner. NULL attacker results in event+0x28 = 0 in ShipDeathHandler, which is why self-destruct awards no kill credit (FiringPlayerID=0)."
-    address: 0x005AF5F0
-    function: DoDamageToSelf
-    confidence: high
-    note: "Trace data corroborates: 6/6 firing_player=0 in PR#34 testing."
 companions:
-  - docs/gameplay/power-system.md
   - docs/gameplay/damage-system.md
+  - docs/gameplay/hull-subsystem.md
+  - docs/gameplay/repair-system.md
   - docs/networking/ship-death-lifecycle.md
   - docs/protocol/game-opcodes.md
-  - docs/protocol/objnotfound-requestobj-enterset-wire-format.md
 ---
 
-> [!NOTE]
-> **v5 re-validation 2026-05-28 — 3 corrections (1 HIGH cascade-pending + 2 medium/low) + 2 clarifications + 3 OQs**. Three execution paths narrative + wire format byte-confirmed. Handler at 0x0050D070 CREATED this pass as `TopWindow__SelfDestructHandler`.
+> [!CAUTION]
+> **2026-07-14 re-audit against `reference/decompiled/` — the prior version of this doc was substantially wrong, including two of the three "corrections" it introduced on 2026-05-28.**
 >
-> - **C1 (MED)**: `DestroyObject Handler (Opcode 0x14)` section (lines 319-358 of prior doc) is **vestigial**. The handler at FUN_006A01E0 exists but is NEVER invoked during MP ship death (0/59 sends in battle trace per [ship-death-lifecycle.md](../networking/ship-death-lifecycle.md) — leaf #11). The prior doc's own findings section already states this, but the named subsection implied 0x14 IS sent after explosion. Section reframed below.
-> - **C2 (LOW)**: `DAT_008E5C18` is **FLT_MAX dying-sentinel reentrancy guard**, NOT a damage threshold. Prior doc framed it as "some threshold". Once a ship enters dying state, `*(float*)(ship+0x14C)` is overwritten to FLT_MAX (0x7F7FFFFF) — the gate `hullHP < FLT_MAX` is "ship not yet sentinel-marked / still alive". Cross-anchored with protocol leaf #18 (same FLT_MAX sentinel pattern for DamageableObject HP slot).
-> - **C3 (HIGH — CASCADE PENDING)**: The flag identifications at `0x0097FA88` / `0x0097FA89` / `0x0097FA8A` in CLAUDE.md "Key Globals" are inverted. Binary truth (per FUN_0069EB17 / MultiplayerGame_Ctor): `0x0097FA89 = GameLive_MP`, `0x0097FA8A = IsHost`. This propagates across multiple docs (this one, damage-system, network-protocol, ship-death-lifecycle, etc.). This doc preserves the prior flag labels in narrative below and flags them in the dedicated **Cascade Pending** section. Behavior described by the prior doc is correct; only the per-flag global names are inverted.
-
----
-
-## C3 (CASCADE PENDING) — Flag identifications inverted at 0x0097FA88 / 0x0097FA89 / 0x0097FA8A
-
-> [!IMPORTANT]
-> **C3 HIGH — Flag attribution CASCADE pending (2026-05-28)**
+> Four independent audit passes (client handler, damage primitive, death chain, Python layer), cross-checked against the SWIG export table (project ground truth) and against raw PE disassembly for the Ghidra holes, converged on the same set of errors. The **narrative shape** of the old doc — Ctrl+D, three paths, a 1-byte request to the host, normal death pipeline — survives intact. Almost every **mechanism** underneath it did not.
 >
-> CLAUDE.md "Key Globals" currently lists:
+> | # | Retracted claim | Truth |
+> |---|---|---|
+> | C1 | `0x005AF5F0` = "DoDamageToSelf", 1-arg `(subsystem*)`; ship recovered via a `subsystem+0x40` backref | `ShipClass::DestroySystem`, `__thiscall(ship*, subsystem*)`. Ghidra dropped `this`; the backref story was invented to explain the gap. The 2026-05-28 "Clar1" was a regression — the *original* 2-arg reading was right. |
+> | C2 | `ship+0x2C4` = PowerSubsystem; self-destruct "one-shots the reactor, which cascades" | `ship+0x2C4` = **Hull**. Self-destruct one-shots the **hull**. There is no reactor cascade. |
+> | C3 | `0x005AF4A0` = "DoDamageToSelf_Inner" | `ShipClass::DamageSystem` — the *general* damage primitive shared with weapons, collisions and AoE. |
+> | C4 | `ship+0x2E9` triggers a "cascade auto-self-destruct" | `ship+0x2E9` = **Invincible**. The branch *prevents* death — it parks a critical system at 1% of max instead. Exactly backwards. |
+> | C5 | (omitted entirely) | `ShipSubsystem::IsCritical` is the **sole** predicate turning subsystem destruction into ship death. `0x0056C330` is `IsCritical`, not "IsDead". |
+> | C6 | `ship+0x14C` = hull HP; FLT_MAX is written to *mark* a ship dying | `ship+0x14C` = **LifeTime** (death countdown). FLT_MAX means **alive**. Polarity inverted. |
+> | C7 | `event+0x2C` = hullHP | `event+0x2C` = explosion **Lifetime** (float). |
+> | C8 | Explosion lasts a fixed **9.5s** | Lifetime is **rolled at random in [5.0, 15.0)** by Python `Effects.ObjectExploding`. 9.5 was one sampled trace value, mistaken for a constant — and then written into the OpenBC fix list. |
+> | C9 | `HostEventHandler` (0x006A1150) forwards the death event | `MultiplayerGame::ObjectExplodingHandler` (**0x006A1240**) does. |
+> | C10 | Handler gates on three globals incl. `0x0097FA88` | Two globals only: `GameLive` + `IsHost`. `0x0097FA88` is never read. |
+> | C11 | SP path checks a "TestMenuState" | It is `IsGamePaused()` inlined (UtopiaApp+0x8C ∈ {2,3}), offline path only. |
+> | C12 | Appendix: repair-list events "NOT involved" | They **are** — via a two-hop chain. The doc contradicted its own trace section. |
 >
-> - `0x0097FA88` | IsClient (BYTE) — 0=host, 1=client
-> - `0x0097FA89` | IsHost (BYTE) — 1=host, 0=client
-> - `0x0097FA8A` | IsMultiplayer (BYTE)
->
-> **Binary truth** (per FUN_0069EB17 in MultiplayerGame_Ctor at 0x0069E590):
->
-> - `0x0097FA88` = **IsClient** (matches CLAUDE.md)
-> - `0x0097FA89` = **GameLive_MP** (toggles to 1 at end of MultiplayerGame_Ctor for **BOTH host AND client** — NOT IsHost)
-> - `0x0097FA8A` = **IsHost** (gates host-only block that registers ChecksumComplete / EnterSet handlers and creates NoMe / Forward groups — NOT IsMultiplayer)
->
-> This mislabel has propagated across multiple docs (damage-system, network-protocol, ship-death-lifecycle, and others). A focused CLAUDE.md + cross-doc sweep is needed to propagate the correction.
->
-> **This doc preserves the prior flag labels in the narrative below but flags them here so future readers see the cascade warning before diving into the 3-path narrative.** Do not assume per-doc flag claims are correct until they are re-verified against this attribution. With corrected labels, the 3-path narrative still maps perfectly: Host MP (GameLive=1, IsHost=1) → local damage; Client MP (GameLive=1, IsHost=0) → network send via 0x13; SP (GameLive=0) → local damage with TestMenuState guard.
+> **OQ1, OQ2 and OQ3 are all closed** (see [Closed Questions](#closed-questions)).
 
 ---
 
 ## Executive Summary
 
-Self-destruct is a **shipped, working feature** that allows any player to destroy their own ship via Ctrl+D. In multiplayer, it uses opcode 0x13 (HostMsg) as a **client-to-host request** -- the client sends a 1-byte message (just the opcode byte `0x13`) to the host, which looks up the requesting player's ship and calls `FUN_005af5f0` (DoDamageToSelf) to apply lethal damage through the PowerSubsystem. The ship then follows the normal destruction pipeline (hull reaches zero -> OBJECT_EXPLODING event -> scoring -> DestroyObject network broadcast).
+Self-destruct is a shipped, working feature: any player can destroy their own ship with a key press (Ctrl+D by default, **rebindable in the options menu**). There is no confirmation dialog, no countdown, and no abort.
 
-There is no confirmation dialog, no countdown timer, and no abort mechanism. Ctrl+D = instant death.
-
----
-
-## Key Components
-
-### Constants and Strings [v5-validated 2026-05-28]
-
-| Item | Address | Value |
-|------|---------|-------|
-| ET_INPUT_SELF_DESTRUCT | string at 0x00953920 | Event type `0x8001DD` (registered in FUN_0050ca50) |
-| SELF_DESTRUCT_REQUEST_MESSAGE | string at 0x00952F44 | SWIG constant name (opcode `0x13`) |
-| "TopWindow::SelfDestructHandler" | string at 0x008E2354 | Debug name for handler registration (byte-confirmed) |
-| DAT_00888B54 | 0x00888B54 | 0.0f — DoDamageToSelf early-return value |
-| DAT_008E5C18 | 0x008E5C18 | FLT_MAX (0x7F7FFFFF, bytes `ff ff 7f 7f`) — **dying-sentinel reentrancy guard** (see C2 in NOTE block) |
-
-### Key Functions [v5-validated 2026-05-28]
-
-| Address | Name | Signature | Role |
-|---------|------|-----------|------|
-| 0x0050D070 | TopWindow__SelfDestructHandler | `__thiscall(this, pEvent)` | Client-side: local SP destruct or MP network send. **CREATED this pass** — bare code prior; body size 0x0DB (219 bytes). |
-| 0x006A01B0 | HostMsgHandler (opcode 0x13) | `void __thiscall(this, TGBufferStream*)` | Host-side: receives request, looks up ship, applies damage |
-| 0x005AF5F0 | DoDamageToSelf | `float10(subsystem*)` | Core: applies lethal damage via PowerSubsystem. **1-arg, not 2-arg** — see Clar1 in NOTE block. |
-| 0x005AF4A0 | DoDamageToSelf_Inner | `(ship*, subsystem*, float damageAmount, int* attacker, char force_kill)` | Core: actual damage application + death chain |
-| 0x005AFEA0 | ShipDeathHandler | `(ship*, int* attacker_subsystem)` | Core: fires OBJECT_EXPLODING event after ship dies |
-| 0x006A1AA0 | GetShipFromPlayerID | `__cdecl(int connID) -> ship*` | Utility: maps connection ID to ship pointer |
-| 0x0056C310 | GetMaxHP | `__fastcall(subsystem*) -> float` | Reads `subsystem->property->maxCondition` (+0x18 -> +0x20) |
-| 0x0056C330 | IsDead | `__fastcall(subsystem*) -> bool` | Checks subsystem death flag (+0x18 -> +0x24) |
-| 0x0056C470 | SetCondition | `__thiscall(subsystem*, float newHP)` | Sets HP, clamps to max, fires SUBSYSTEM_HIT if damaged |
-
----
-
-## Complete Flow Diagram [v5-validated 2026-05-28 — three execution paths]
-
-### Single-Player Path
+Mechanically it is a **single call to the ordinary damage primitive**, aimed at the hull:
 
 ```
-Player presses Ctrl+D
+ShipClass::DamageSystem( hull, hull->GetMaxCondition(), attacker = NULL, forceKill = 1 )
+```
+
+That is all it is. Everything else — the explosion, the scoring, the replication — is the *normal* ship-death pipeline, which self-destruct enters through the front door like any other lethal hit. The only things that distinguish it are that the attacker is `NULL` (hence no kill credit) and that the damage is applied to the hull directly rather than arriving through a weapon.
+
+In multiplayer, a **client** cannot apply the damage itself. It sends a **1-byte request** (opcode `0x13`, HostMsg) to the host, and the host performs the call on its behalf. The host and the single-player game skip the network entirely and call it locally.
+
+**Why the hull, specifically?** Because `ShipClass::Die` only fires when the destroyed subsystem is flagged **critical** — and the hull is the critical subsystem. Destroying any non-critical subsystem to zero, however forcefully, does not kill the ship. This gate is the load-bearing mechanism of the whole feature and the prior version of this doc missed it.
+
+---
+
+## Key Functions
+
+| Address | Real name (SWIG-verified where noted) | Signature | Role |
+|---|---|---|---|
+| 0x0050D070 | `TopWindow::SelfDestructHandler` | `__thiscall(this, pEvent)` | Client-side input handler. Local kill, or network request. 219 bytes. |
+| 0x006A01B0 | `MultiplayerGame::HostMsgHandler` (opcode 0x13) | `__thiscall(this, TGMessage*)` | Host-side: resolve sender → ship, destroy its hull. 42 bytes. |
+| 0x005AF5F0 | `ShipClass::DestroySystem` ✔SWIG | `float __thiscall(ship*, subsystem*)` | Convenience wrapper: full-max-condition, forced, unattributed damage. |
+| 0x005AF4A0 | `ShipClass::DamageSystem` ✔SWIG | `float __thiscall(ship*, subsystem*, float dmg, void* attacker, int forceKill)` | **The** damage primitive. Returns *overkill*. |
+| 0x005AFEA0 | `ShipClass::Die` | `__thiscall(ship*, void* attacker)` | Death chain: stop weapons, zero weapon subsystems, run the Python explosion script, post ET_OBJECT_EXPLODING. |
+| 0x005AC250 | `ShipClass::TriggerExplosionScript` | `__thiscall(ship*)` | Calls into Python (`Effects.ObjectExploding` by default). **This is where the explosion lifetime is rolled.** |
+| 0x006A1240 | `MultiplayerGame::ObjectExplodingHandler` | event handler | Host: serialize death event → opcode 0x06 → "NoMe" group. Client: adopt the wire lifetime, run the explosion script. |
+| 0x006A1AA0 | `GetShipFromPlayerID` | `__cdecl(int netPlayerID) -> ship*` | Linear scan of all Sets for an object whose `+0x2E4` matches. |
+| 0x0056C310 | `ShipSubsystem::GetMaxCondition` ✔SWIG | `__fastcall(sys*) -> float` | Reads `property(+0x18) + 0x20`. |
+| 0x0056C330 | `ShipSubsystem::IsCritical` ✔SWIG | `__fastcall(sys*) -> bool` | Reads `property(+0x18) + 0x24`. **Not "IsDead".** |
+| 0x0056C470 | `ShipSubsystem::SetCondition` | `__thiscall(sys*, float)` | Writes condition, clamps to max, fires ET_SUBSYSTEM_HIT. |
+| 0x0056B960 | `ShipSubsystem::GetDisabledPercentage` ✔SWIG | `__fastcall(sys*) -> float` | Reads `property + 0x40`. |
+| 0x004069B0 | `GetPlayerShip` | `__cdecl() -> ship*` | `PlayWindow(0x0097E238) ? *(PlayWindow+0x54) : NULL`. |
+
+### Ship field map (relevant slice)
+
+| Offset | Field | Notes |
+|---|---|---|
+| `+0x14C` | **LifeTime** (float) | Death countdown, seconds. `FLT_MAX` = **alive**. Finite = dying. |
+| `+0x150` | **HasExploded** (byte) | Set when the countdown expires. Never reset. An object with this set is inert. |
+| `+0x244` | (special state) | Cleared on death. |
+| `+0x284` | Subsystem list head | Walked by the weapon-shutdown and DestroyBrokenSystems passes. |
+| `+0x2C4` | **Hull** | ✔`swig_ShipClass_GetHull`. **Not the PowerSubsystem.** |
+| `+0x2E4` | **NetPlayerID** | ✔SWIG. What `GetShipFromPlayerID` matches on. |
+| `+0x2E9` | **Invincible** (byte) | ✔`swig_ShipClass_IsInvincible`. Clamps critical systems to 1% instead of killing. |
+| `+0x2EA` | **Hurtable** (byte) | ✔`swig_ShipClass_IsHurtable`. If 0, all damage is refused. |
+| `+0x2EB` | **DestroyBrokenSystems** (byte) | ✔SWIG. Gates the subsystem-sweep caller at 0x005B355B. |
+| `+0x2F4` | Explosion script override | `"Module.Function"` string, split on the last `.`. Mods can replace `Effects.ObjectExploding`. |
+
+### Subsystem field map (relevant slice)
+
+| Offset | Field |
+|---|---|
+| `+0x04` | TGObject ID (the payload of ET_SUBSYSTEM_HIT) |
+| `+0x18` | → property/template object (holds max condition, critical flag, disabled %) |
+| `+0x30` | Current condition |
+| `+0x34` | Condition ratio (`condition / max`) |
+| `+0x40` | **Parent ship backref** ✔`swig_ShipSubsystem_GetParentShip` — real, but *not* how DestroySystem gets the ship |
+| `+0x44` | **Invincible** (byte) — floors the condition at the disabled threshold |
+
+### Constants
+
+| Symbol | Value | Use |
+|---|---|---|
+| `DAT_00888B54` | `0.0f` | `DestroySystem` return when the subsystem is NULL |
+| `DAT_00888A78` | `0.01f` | Twice in `DamageSystem`: the 1% Invincible clamp, and the epsilon above the disabled-percentage floor |
+| `DAT_008E5C18` | `FLT_MAX` (`0x7F7FFFFF`) | The **alive** sentinel for `ship+0x14C` |
+| — | `0x008001DD` | `ET_INPUT_SELF_DESTRUCT` |
+| — | `0x0080006B` | `ET_SUBSYSTEM_HIT` |
+| — | `0x0080004E` | `ET_OBJECT_EXPLODING` |
+| — | `0x008000DF` | `ET_ADD_TO_REPAIR_LIST` |
+
+---
+
+## The three execution paths
+
+The input handler reads exactly two globals and branches on them. (Flag names per the corrected CLAUDE.md table: `0x0097FA89` = **GameLive**, `0x0097FA8A` = **IsHost**. `0x0097FA88` is *not* read by this handler.)
+
+```
+Key press (default Ctrl+D, rebindable)
     |
     v
-KeyboardBinding: WC_CTRL_D -> ET_INPUT_SELF_DESTRUCT (0x8001DD)
+ET_INPUT_SELF_DESTRUCT (0x008001DD)
     |
     v
 TopWindow::SelfDestructHandler (0x0050D070)
     |
-    +-- Check: IsHost == 0 (false in SP host mode)
-    |   +-- Check: IsMultiplayer == 0 (true -- skip network path)
-    |       +-- Check: Clock+0x8C != 2 and != 3 (TestMenuState guard)
-    |           +-- Get player ship via FUN_004069b0
-    |           +-- Call FUN_005af5f0(ship, ship+0x2C4)  [PowerSubsystem]
+    +-- GameLive == 0 ...................... OFFLINE (single-player, menus, pre-game)
+    |       |
+    |       +-- if IsGamePaused() -> bail   (UtopiaApp+0x8C in {2,3})
+    |       +-- ship = GetPlayerShip(); if NULL -> bail
+    |       +-- ShipClass::DestroySystem(ship, ship->hull)
     |
-    v
-DoDamageToSelf (0x005AF5F0)
+    +-- GameLive != 0, IsHost != 0 ......... MULTIPLAYER HOST (authoritative)
+    |       |
+    |       +-- ship = GetPlayerShip(); if NULL -> bail
+    |       +-- ShipClass::DestroySystem(ship, ship->hull)      [no pause check]
     |
-    v
-Ship destruction via normal pipeline
+    +-- GameLive != 0, IsHost == 0 ......... MULTIPLAYER CLIENT
+            |
+            +-- network = TGWinsockNetwork (0x0097FA78); if NULL -> bail
+            +-- build a bare 0x40-byte TGMessage, body = one byte 0x13
+            +-- SendTGMessage(network, network->hostConnID (+0x20), msg)
+            |
+            v
+        (host applies the damage — see below)
+
+  ALL paths, including every early bail-out, end in CallNextHandler(pEvent).
 ```
 
-### Multiplayer Path (Client -> Host -> All)
+Three details worth pinning down, because each one has bitten this doc before:
 
-```
-CLIENT SIDE:
-============
-Player presses Ctrl+D
-    |
-    v
-KeyboardBinding: WC_CTRL_D -> ET_INPUT_SELF_DESTRUCT (0x8001DD)
-    |
-    v
-TopWindow::SelfDestructHandler (0x0050D070)
-    |
-    +-- Check: IsHost != 0? NO (IsHost==0 for client)
-    +-- Check: IsMultiplayer != 0? YES
-    |
-    v
-    Create TGMessage (factory at 0x008958D0, size 0x40)
-    Write single byte: 0x13 (opcode) to message buffer
-    Send to host: TGNetwork::SendTGMessage(hostConnectionID, msg, 0)
-    CallNextHandler(event) -- propagates event chain
+**The pause guard is not a menu guard, and it is offline-only.** The comparison against `UtopiaApp+0x8C ∈ {2, 3}` is `UtopiaModule::IsGamePaused()` inlined — the SWIG accessor `swig_UtopiaModule_IsGamePaused` (0x005E8DC0) is literally that predicate. Neither multiplayer path checks pause at all.
 
+**The MP-host path skips the network deliberately, not incidentally.** The host is authoritative, so it just applies the damage locally; the resulting death replicates to clients through the ordinary event pipeline. There is no host→self message.
 
-HOST SIDE (on receiving opcode 0x13):  [v5-validated 2026-05-28 — HostMsgHandler reads sender + PowerSubsystem cascade]
-=====================================
-MpgameHandleMessage (0x0069F2A0)
-    |
-    +-- case 0x13:
-    |
-    v
-HostMsgHandler (0x006A01B0)
-    |
-    +-- Check: g_IsMultiplayer != 0? YES   [see C3 — actual flag is 0x0097FA8A=IsHost]
-    +-- Read sender connection ID from TGBufferStream field at offset 0x0C
-    +-- GetShipFromPlayerID(connID) -> ship pointer
-    +-- If ship != NULL:
-    |       FUN_005af5f0( *(undefined4*)(ship + 0x2c4) )  [pass PowerSubsystem ptr; 1-arg per Clar1]
-    |
-    v
-DoDamageToSelf (0x005AF5F0)
-    |
-    v
-Ship destruction -> OBJECT_EXPLODING event -> scoring
-
-
-ALL CLIENTS (via normal event forwarding):
-==========================================
-The ship's death is communicated via:
-  1. StateUpdate 0x1C (HP drops to 0)
-  2. Opcode 0x06 PythonEvent (OBJECT_EXPLODING, forwarded by HostEventHandler)
-  3. Opcode 0x36 SCORE_CHANGE (death counted, no kill credit)
-  4. Opcode 0x06 TGSubsystemEvent (ET_ADD_TO_REPAIR_LIST) for damaged subsystems
-  Client returns to ship selection after explosion timer (9.5s) expires.
-  NO opcode 0x14 DestroyObject is sent. NO server-initiated respawn.
-  The client picks a new ship and sends ObjCreateTeam (0x03) to respawn.
-```
+**The client's request is unreliable.** The handler constructs a *base* `TGMessage` (ctor 0x006B82A0), which leaves `+0x3A` (reliable) and `+0x3B` (ordered) at zero; every *derived* TGMessage subclass sets reliable=1, but this path uses the raw base class and never overrides it. The trailing `0` argument to `SendTGMessage` is **not** a reliability flag — it is consumed only on the broadcast branch (connection ID `-1`) and is dead on a directed send. So: **a dropped self-destruct request is never retransmitted and never ACKed, and the client gets no confirmation.** For OpenBC, that means a lost 0x13 simply does nothing, and the correct client behavior is to let the player press the key again.
 
 ---
 
-## Wire Format: Opcode 0x13 (HostMsg) [v5-validated 2026-05-28 — 1-byte payload]
+## Wire format: opcode 0x13 (HostMsg)
 
-The HostMsg opcode is remarkably simple -- the **smallest possible game message**:
+The smallest game message in the protocol.
 
 ```
-Offset  Size  Type    Field          Notes
-------  ----  ----    -----          -----
-0       1     u8      opcode         Always 0x13
+Offset  Size  Type  Field    Notes
+------  ----  ----  -----    -----
+0       1     u8    opcode   Always 0x13
 ```
 
-Total size: **1 byte** (just the opcode). There is no payload.
+Total: **1 byte**. There is no payload, and none is needed — the sender's identity travels in the **TGMessage envelope** at `+0x0C` (the network-derived player/connection ID), which the host reads directly.
 
-The **sender's identity** is carried in the TGMessage envelope (the `+0x0C` field contains the sender's connection ID), not in the game-level payload. The host uses `GetShipFromPlayerID()` to map the connection ID to the ship object.
+That envelope field is the one thing keeping this handler from being trivially spoofable: the ID is *derived from the connection*, not supplied by the client. A client cannot ask the host to self-destruct someone else's ship.
 
-### Sender Code (from SelfDestructHandler disassembly at 0x0050D070) [v5-validated 2026-05-28]
+### Host-side handling (0x006A01B0)
 
-[v5: TGMessage 0x40-byte alloc at 0x0050D0A1; opcode byte write at 0x0050D0CE; host connection ID via network+0x20 at 0x0050D0D8.]
+The dispatcher (`MultiplayerGame_ReceiveMessage`, 0x0069F2A0) hands the handler the **TGMessage** object — `*(TGEvent+0x28)`, the 0x40-byte container — **not** a TGBufferStream, as the prior doc claimed. The handler is 42 bytes and does, in order:
 
-```asm
-; Create TGMessage (0x40 bytes)
-push   0x0                       ; flags=0
-push   0x8d858c                  ; factory string (TGMessage)
-push   0x40                      ; size=64
-mov    ecx, 0x99c478             ; allocator
-call   FUN_00717b70              ; NiAlloc
-mov    ecx, eax
-call   FUN_00718010              ; construct
-; ...
-call   FUN_006b82a0              ; TGMessage ctor
+1. Bail unless `IsHost` (`0x0097FA8A`) is set. Non-hosts ignore the message entirely.
+2. Read the sender's NetPlayerID from `TGMessage+0x0C`.
+3. `GetShipFromPlayerID(id)` — a linear scan across every Set for an object whose `+0x2E4` matches.
+4. If a ship was found, `ShipClass::DestroySystem(ship, ship->hull)`.
+5. Discard the returned float.
 
-; Write opcode byte
-mov    BYTE PTR [esp+0x17], 0x13 ; opcode = 0x13
-push   0x1                       ; size = 1 byte
-push   eax                       ; pointer to byte
-mov    ecx, esi                  ; TGMessage*
-call   FUN_006b84d0              ; Buffer copy (allocate + memcpy)
+**There is no validation of any kind** beyond the ship lookup: no alive check, no rate limit, no game-state check. A client can spam 0x13 as fast as it likes. This is safe in practice only because the operation is idempotent (a dying ship's `Die` re-entrancy guard swallows repeats) and because the sender ID cannot be forged. OpenBC should reproduce the *permissiveness* but is free to add a rate limit; nothing in the protocol depends on the absence of one.
 
-; Send to host
-mov    ecx, [edi+0x20]           ; host connection ID
-push   0x0                       ; options
-push   esi                       ; TGMessage*
-push   ecx                       ; target ID
-mov    ecx, edi                  ; TGNetwork*
-call   FUN_006b4c10              ; SendTGMessage
-```
+Two soft spots worth knowing: `ship+0x2C4` is **not** NULL-checked at the call site — the guard lives inside `DestroySystem`, which returns `0.0f` for a NULL subsystem. And `GetShipFromPlayerID` performs **no type check** on the objects it scans; it compares `+0x2E4` on *every* object in *every* Set.
 
 ---
 
-## DoDamageToSelf (FUN_005AF5F0) -- Decompiled [v5-validated 2026-05-28 — 5 xrefs, 1-arg signature]
+## The damage primitive: `ShipClass::DamageSystem` (0x005AF4A0)
 
-> **Clar1 (2026-05-28)**: Ghidra signature is **single-arg** `float10(int subsystem)`. The earlier 2-arg `__thiscall(ship*, powerSubsystem*)` rendering was wrong. Callers (e.g. `TopWindow__SelfDestructHandler` and `HostMsgHandler`) pass `ship+0x2C4` (the PowerSubsystem ptr) as the only arg. Ship is then recovered **inside DoDamageToSelf_Inner** via the subsystem→ship parent backref at `subsystem+0x40`. The semantics are unchanged — same data flows through — only the param count was wrong.
+Everything self-destruct does happens here. This is the same function weapons, collisions and area-of-effect damage call — it is exported to Python as `ShipClass.DamageSystem(subsystem, damage, attacker, forceKill)` and is **not** self-destruct-specific. `DestroySystem` is merely the convenience wrapper that fills in "all of it, forced, by nobody":
 
-```c
-float10 DoDamageToSelf(void *powerSubsystem)
-{
-    if (powerSubsystem == NULL)
-        return 0.0f;  // DAT_00888b54 = 0.0
-
-    float maxHP = GetMaxHP(powerSubsystem);  // FUN_0056c310
-    // ship recovered inside _Inner via subsystem+0x40 parent backref
-    // DoDamageToSelf_Inner(ship_from_backref, powerSubsystem, maxHP, NULL, 1)
-    //   param: attacker=NULL, force_kill=1 (bypasses certain checks)
-    return DoDamageToSelf_Inner(/* ship_via_backref */, powerSubsystem, maxHP, NULL, 1);
-}
+```
+DestroySystem(sys)  ==  DamageSystem(sys, sys->GetMaxCondition(), attacker = NULL, forceKill = 1)
 ```
 
-Key insight: Callers pass `ship+0x2C4` (the **PowerSubsystem** pointer). DoDamageToSelf reads the PowerSubsystem's max HP and applies that as damage -- effectively **one-shotting the reactor**. The `force_kill=1` flag (5th param of inner) ensures the damage goes through regardless of protection states. The NULL attacker flows through to ShipDeathHandler, which writes `event+0x28 = 0` — guaranteeing FiringPlayerID=0 on the resulting OBJECT_EXPLODING wire frame and therefore no kill credit.
+`DamageSystem` returns the **overkill** — how far past zero the damage went. Every C++ caller discards it; only Python reads it.
+
+Behaviorally, in order:
+
+1. **God-mode gate.** If the target is the local player's ship *and* the invulnerability byte at `PlayWindow+0x60` is set, return 0 and do nothing. A player with god mode on **cannot self-destruct, and gets no feedback whatsoever** — the return value that would have told them is thrown away by the caller.
+2. **Hurtable gate.** If `ship+0x2EA` is 0, return 0. Damage is refused wholesale.
+3. Compute `new = subsystem->condition - damage`. The overkill is `-new` when `new <= 0`, else 0.
+4. If `new <= 0` **or** `forceKill` is set, clamp `new` to 0.
+5. **Invincible-ship clamp** (`ship+0x2E9`). If the ship is Invincible *and* the subsystem is **critical**, set `new = maxCondition * 0.01f`, zero the overkill, and **clear `forceKill`**. This *prevents* the death — the critical system is parked at 1% and the ship survives, disabled. The prior doc read this branch as a "cascade auto-self-destruct"; it is the exact opposite.
+6. **Invincible-subsystem floor** (`subsystem+0x44`). If set and the new ratio would fall below `GetDisabledPercentage()`, floor it at `(disabledPct + 0.01f) * max`.
+7. `SetCondition(subsystem, new)` — with the **computed** value. (The prior doc's summary line `SetCondition(powerSS, 0)` was wrong twice over: it is the hull, and the value is computed. It *happens* to be 0 for self-destruct, because damage == max and forceKill is set — but under step 5 or 6 it is explicitly non-zero.)
+8. **The death gate.** Call `ShipClass::Die(ship, attacker)` **iff** `(new <= 0 || forceKill) && subsystem->IsCritical()`.
+
+Step 8 is the crux. **`IsCritical` is the sole predicate that turns subsystem destruction into ship death.** Blow a non-critical subsystem to zero with `forceKill` set and the ship shrugs. The hull is the critical subsystem — which is precisely why self-destruct targets `ship->hull` and why the "destroy the reactor and let it cascade" story in the prior doc was not just wrong but unnecessary: no cascade is involved, and none would work.
+
+> [!NOTE]
+> **Self-destruct is not unconditionally lethal.** Three separate flags can silently no-op it: player god mode (`PlayWindow+0x60`), ship Hurtable (`+0x2EA`), and ship Invincible (`+0x2E9`, which downgrades death to "disabled at 1%"). None of them produces any feedback to the player, because the caller discards `DamageSystem`'s return value.
 
 ---
 
-## DoDamageToSelf_Inner (FUN_005AF4A0) -- Decompiled + Annotated
+## The death chain: `ShipClass::Die` (0x005AFEA0)
 
-```c
-float10 __thiscall DoDamageToSelf_Inner(
-    void *ship,               // this = ship object
-    void *subsystem,          // PowerSubsystem or target subsystem
-    float damageAmount,       // amount of damage to apply (= maxHP for self-destruct)
-    int  *attacker,           // NULL for self-destruct (no attacker)
-    char  force_kill          // 1 = force through protections
-)
-{
-    // Gate 1: Is this the player's own ship AND is the ship in god mode?
-    void *playerShip = FUN_004069b0();  // Get current player's ship
-    if (ship == playerShip && *(char*)(g_TopWindow + 0x60) != 0) {
-        // Ship is in God Mode -- refuse damage
-        return 0.0f;
-    }
+One caller (`DamageSystem`), and it self-guards on entry.
 
-    // Gate 2: ship+0x2EA flag (damage enabled flag)
-    if (*(char*)((int)ship + 0x2EA) == 0) {
-        return 0.0f;  // Damage disabled on this ship
-    }
+**Re-entrancy guard.** Bail if `ship->LifeTime (+0x14C) < FLT_MAX` — that is, if the ship is *already dying* — or if `+0x150` (has-already-exploded) is set. This is a genuine re-entrancy guard, and it is why spamming opcode 0x13 is harmless. But note the polarity, which the prior doc had backwards: **`FLT_MAX` means alive.** `LifeTime` is a countdown in seconds; the constructor initializes it to `FLT_MAX` and the post-explosion tick restores it to `FLT_MAX`. Nothing ever writes `FLT_MAX` to *mark* a ship as dying. The SWIG accessor `DamageableObject::IsDying` is literally the comparison `LifeTime < FLT_MAX`.
 
-    // Read current HP and max HP
-    float currentHP = *(float*)((int)subsystem + 0x30);
-    float maxHP = GetMaxHP(subsystem);
-    float excessDamage = currentHP - damageAmount;
+Then, in order:
 
-    float damageApplied = 0.0f;
+1. Clear `ship+0x244` (if non-zero).
+2. **Clear the target** (0x005AE1B0) — looks up object ID 0 in the containing Set and posts a target-changed event. *Not* "explosion visuals/sounds", as the prior doc had it.
+3. **Stop firing** (0x005B0BB0) — walk the `+0x284` subsystem list and call the stop-firing virtual on each WeaponSystem (`IsA 0x801D`).
+4. **Zero the weapons** (0x005AF460) — walk the same list and `SetCondition(0)` on each WeaponSystem. **This is the burst of subsystem events the packet traces show at death.** Weapons only; no other subsystem class is touched.
+5. **Run the explosion script** (0x005AC250) — call into Python: `Effects.ObjectExploding(pObject)` by default, or a per-ship override named by a `"Module.Function"` string at `ship+0x2F4`. **This is where the explosion lifetime is decided** (see below).
+6. **Post ET_OBJECT_EXPLODING** — a 0x30-byte event, posted to the TGEventManager queue (not broadcast directly; the network send is a *consequence* of a registered handler firing when the queue is pumped).
 
-    if (excessDamage <= 0.0f) {
-        // Damage exceeds current HP -- subsystem will die
-        damageApplied = -excessDamage;  // overshoot
-    } else if (force_kill == 0) {
-        goto skip_to_end;
-    }
+**Step ordering is load-bearing.** The weapon `SetCondition(0)` calls in step 4 must happen *before* the lifetime is set in step 5, because `SetCondition` suppresses its notification event entirely once the parent ship is dying. Reorder those two and clients lose the entire subsystem-event burst.
 
-    // Check if ship should auto-self-destruct (ship+0x2E9 flag)
-    // This handles cascade failure: if the power subsystem dies,
-    // check if the ENTIRE ship should blow up
-    if (*(char*)((int)ship + 0x2E9) == 1) {
-        if (IsDead(subsystem)) {
-            // Power subsystem is dead -- apply total maxHP as damage
-            float totalMaxHP = GetMaxHP(subsystem);
-            damageApplied = 0.0f;
-            force_kill = 0;
-            excessDamage = totalMaxHP * DAT_00888a78;  // scale factor
-        }
-    }
+### The ObjectExplodingEvent
 
-    // Check subsystem minimum HP threshold (+0x44 flag)
-    if (*(char*)((int)subsystem + 0x44) == 1) {
-        float minHPRatio = GetMinHPRatio(subsystem);  // FUN_0056b960
-        if ((float)excessDamage / maxHP < minHPRatio) {
-            // Below minimum threshold -- force to minimum
-            float minHP = (minHPRatio + DAT_00888a78) * maxHP;
-            damageApplied = 0.0f;
-            excessDamage = minHP;
-        }
-    }
+| Offset | Field | Value on self-destruct |
+|---|---|---|
+| `+0x0C` | Destination | The dying ship |
+| `+0x10` | Event type | `0x0080004E` |
+| `+0x28` | **FiringPlayerID** | **0** (attacker was NULL) |
+| `+0x2C` | **Lifetime** (float) | Whatever Python just rolled — see below |
 
-    // Apply the damage
-    SetCondition(subsystem, excessDamage);  // FUN_0056c470
+Field names are SWIG ground truth (`ObjectExplodingEvent_Get/SetFiringPlayerID`, `Get/SetLifetime`). The prior doc's `+0x2C = hullHP` is retracted.
 
-    // If subsystem is now dead (or force_kill), trigger death chain
-    if ((excessDamage <= 0.0f || force_kill != 0) && IsDead(subsystem)) {
-        ShipDeathHandler(ship, attacker);  // FUN_005afea0
-    }
+**Attribution (`+0x28`) is host-only and class-dependent.** It runs only when (offline and a player ship exists) or (GameLive and IsHost) — so **an MP client always computes FiringPlayerID = 0 locally**, and only learns the real value from the replicated event. Given an attacker, the resolution depends on its class: a projectile (`IsA 0x8009`) yields one value; a weapon subsystem (`IsA 0x802A`) resolves up to its parent ship; a ship (`IsA 0x8008`) is itself. A **NULL or unrecognized** attacker yields **0** — which is the self-destruct case, and is why no kill credit is awarded. (This closes OQ2: the deduction chain is real, and the 6/6 `firing_player=0` trace observation is the expected outcome, not a coincidence.)
 
-    return damageApplied;
+### The explosion lifetime is random, not 9.5 seconds
 
-skip_to_end:
-    return damageApplied;
-}
-```
+This is the correction with the largest practical consequence for OpenBC.
 
-### Critical Detail: SetCondition (FUN_0056C470)
+`Effects.ObjectExploding` checks whether the object's LifeTime is still the `FLT_MAX` sentinel. If it is (a fresh death), it rolls a **uniform random duration in `[5.0, 15.0)` seconds, in 0.1s steps** — `GetRandomNumber(100) / 10.0 + 5.0` — and writes it to `ship+0x14C`. If a lifetime is *already* set, it reuses it.
 
-When `SetCondition` is called and the subsystem's HP drops below its max, it fires a **SUBSYSTEM_HIT** event (`0x0080006B` via TGCharEvent). This is the same event type used for weapon damage -- meaning self-destruct damage flows through the exact same notification pipeline as combat damage.
+`ShipClass::Die` then copies `ship+0x14C` into `event+0x2C`. So **the event carries whatever Python just rolled**, and the host's roll is what replicates.
 
-```c
-// Inside SetCondition, when HP < maxHP:
-TGCharEvent *event = new TGCharEvent();
-event->source = NULL;
-event->dest = subsystem->parentShip;  // ship+0x40
-event->eventType = 0x0080006B;        // ET_SUBSYSTEM_HIT
-event->charData = subsystem->objectID; // +0x04
-PostEvent(g_EventManager, event);
-```
+The client side of the sync is the other half of `ObjectExplodingHandler` (below): on a non-host, it copies the wire lifetime straight back into the object's `+0x14C` *before* running the explosion script — so the script takes the "already set" branch and reproduces the host's duration exactly.
+
+`9.5f` (`0x41180000`) **appears nowhere in this code path.** It was one sample from the 2026-02-21 trace, mistaken for a constant. **OpenBC should roll a per-death lifetime in [5.0, 15.0) and send that** — the "lifetime = 9.5f" line in the PR#34 fix list below is enshrining a value stock BC never had. Hardcoding it is visually harmless in the common case but diverges from stock, and breaks outright against any mod that presets LifeTime or supplies a custom explosion module via `ship+0x2F4`.
+
+Finally: the countdown itself is ticked elsewhere (0x00592C00), which decrements `+0x14C` each frame and, on expiry, posts event `0x0080004F`, applies the **death splash damage**, restores `+0x14C = FLT_MAX`, and sets `+0x150 = 1`. So the splash fires at the *end* of the countdown, not at the moment of death.
 
 ---
 
-## ShipDeathHandler (FUN_005AFEA0) -- What Happens After Death [v5-validated 2026-05-28]
-
-After `DoDamageToSelf_Inner` applies lethal damage, `ShipDeathHandler` at `0x005AFEA0` fires. This function:
-
-1. **Gate checks** [v5 C2]: `*(float*)(ship+0x14C) < DAT_008e5c18` where `DAT_008e5c18 = FLT_MAX (0x7F7FFFFF)`. This is a **dying-sentinel reentrancy guard**, NOT a "must be above threshold" damage check. Once a ship enters dying state, hullHP is overwritten to FLT_MAX as a sentinel flag — the gate means "ship is not yet sentinel-marked / still alive". Also gated on `ship+0x150` (already-dying flag) being clear. (Cross-anchor: protocol leaf #18 uses the same FLT_MAX sentinel pattern for DamageableObject HP slot.)
-2. **Clears special state**: ship+0x244 = 0
-3. **Plays death effects**: `FUN_005ae1b0(ship, 0)` -- explosion visuals/sounds
-4. **Cleanup**: `FUN_005b0bb0` (ship state), `FUN_005af460` (subsystem shutdown), `FUN_005ac250` (AI removal)
-5. **Creates OBJECT_EXPLODING event** (TGEvent, event type `0x0080004E`) [v5 Clar2]:
-   - `event+0x10` = `0x0080004E` (event type)
-   - `event+0x28` = attacker's ship ID (from subsystem→ship lookup via attacker_subsystem) OR **0 when attacker is NULL** (self-destruct path)
-   - `event+0x2C` = `*(int*)(ship + 0x14C)` = hullHP (the "charData" payload)
-   - Sender/source field is set via `FUN_006d62b0(ship)` (likely TGEvent_SetSource) — outside what is visible in the direct decompile
-   - Posts to `g_EventManager`
-6. **Wire-format authority**: the wire-format trace section below is authoritative on the over-the-wire layout. The prior doc's shorthand "dest = ship" was a hand-wavy in-memory description; the wire layer ends up with `dest = ship_objID` at the correct wire offset, but the in-memory event-field assignment doesn't have a `dest = ship` field as literally described.
-
-The OBJECT_EXPLODING event then triggers:
-- **Scoring** (Python `ObjectKilledHandler` in mission scripts)
-- **Network forwarding** via HostEventHandler -> opcode 0x06 to "NoMe" group
-- **Visual destruction** on all clients
-
-### Multiplayer Event Flow After Death
-
-In multiplayer (host side), the OBJECT_EXPLODING event is handled by the registered `HostEventHandler` (0x006A1150), which serializes it as opcode 0x06 (PythonEvent) and sends it to the "NoMe" network group (all peers except self). This is how all clients learn the ship has died.
-
-For self-destruct specifically, the attacker pointer is **NULL** (passed as NULL from `DoDamageToSelf`), so:
-- `FiringPlayerID` = 0 in the event
-- The scoring system sees `iFiringPlayerID == 0` and awards no kill credit
-- A death IS counted for the self-destructing player
-- In Mission5 (team mode), self-destruct awards a kill to the **opposing team** (lines 797-809 of Mission5.py)
-
----
-
-## DestroyObject Handler (Opcode 0x14, FUN_006a01e0) -- **Vestigial in MP** [v5-validated 2026-05-28]
+## Replication: `MultiplayerGame::ObjectExplodingHandler` (0x006A1240)
 
 > [!IMPORTANT]
-> **C1 (MED) — This handler exists in stbc.exe but is NEVER invoked during MP ship death.**
+> The prior doc attributed this to `HostEventHandler` (0x006A1150). **That is wrong.** `HostEventHandler` is bound only to event types `0x008000DF`, `0x00800074` and `0x00800075`, and those bindings sit inside the *host-only* registration block. `ET_OBJECT_EXPLODING` is bound — **unconditionally, on both host and client** — to `ObjectExplodingHandler` at **0x006A1240**. Both bodies are Ghidra holes and had to be recovered from raw PE disassembly.
+
+The handler is two functions in one, split on `IsHost`:
+
+**Host branch.** Write opcode byte `0x06`, open a buffer stream over the rest, invoke the event's own `Serialize` virtual (`vtable+0x34`) into it, allocate a 0x40-byte TGMessage, copy `len+1` bytes in, **set `+0x3A = 1` (reliable)** — note the contrast with the unreliable 0x13 request — and send to the group string `"NoMe"` (all peers except self).
+
+**Client branch.** Take the event's destination (`+0x0C`, the dying object), copy the wire **Lifetime** (`event+0x2C`) into the object's `+0x14C`, and run the explosion script. This is the mechanism that makes every client's explosion last exactly as long as the host's.
+
+`HostEventHandler` has a byte-identical *send* body (opcode 0x06 → "NoMe", reliable, 0x40-byte message) with no event-type filter — it forwards whatever it is registered for. So the prior doc's described *mechanism* was right; only the function attribution was wrong.
+
+---
+
+## Why subsystem/repair events appear at death
+
+> [!NOTE]
+> The prior doc's Appendix asserted "ET_ADD_TO_REPAIR_LIST — **NOT** involved (damage is instant-lethal)", while its own trace section showed 4-25 of them per death. The trace section was right. Here is the chain the Appendix missed.
+
+`ShipSubsystem::SetCondition` (0x0056C470) writes the condition, clamps it to max, recomputes the ratio at `+0x34`, and then posts **ET_SUBSYSTEM_HIT** (`0x0080006B`) whenever:
+
+- the new condition is **below max** — note this includes **repair** increments, not just damage; **and**
+- the parent ship is **not already dying** (`ship->LifeTime >= FLT_MAX`).
+
+That second clause is a real throttle the prior doc missed, and it is what makes step ordering in `Die` load-bearing. The event carries the subsystem's TGObject ID (`sys+0x04`) as its payload, with the parent ship (`sys+0x40`) as destination. Structurally it is a 0x2C-byte int-payload event — **not** a `TGCharEvent`, as the prior doc stated.
+
+`RepairSubsystem` subscribes to ET_SUBSYSTEM_HIT. Its handler resolves the subsystem and, if the condition is below max, posts **ET_ADD_TO_REPAIR_LIST** (`0x008000DF`) — gated on `GameLive && IsHost`, and forwarded over the wire as opcode 0x0B.
+
+So a self-destruct drives the hull to zero, `Die` then zeroes every weapon subsystem, each of those `SetCondition(0)` calls emits a SUBSYSTEM_HIT, and each SUBSYSTEM_HIT produces an ADD_TO_REPAIR_LIST. The event burst in the traces is fully explained. See [repair-system.md](repair-system.md).
+
+---
+
+## All callers of `ShipClass::DestroySystem` (0x005AF5F0) — OQ1 closed
+
+A byte-scan of `.text` for call/jump targets finds **six** call sites, not the five the prior doc listed. Three of them sit in Ghidra holes (auto-analysis never created functions there), which is why a corpus grep only ever returned three.
+
+| Call site | Containing function | What it actually does |
+|---|---|---|
+| 0x0050D132 | `TopWindow::SelfDestructHandler` *(Ghidra hole)* | The local self-destruct paths (SP and MP-host). |
+| 0x006A01D3 | `MultiplayerGame::HostMsgHandler` | Host servicing a client's opcode 0x13 request. |
+| 0x005AFD56 | *unnamed ShipClass destruct routine (Ghidra hole, ~0x005AFCB0-0x005AFD6B)* | Re-checks the same guards (player+godmode, Hurtable, ship Invincible, hull Invincible), snapshots the ship position into a global vec3, then destroys the hull. Behaviorally a C++ destruct executor; **no SWIG export names it**, so the name is inferred from the body, not confirmed. |
+| 0x005B355B | *DestroyBrokenSystems sweep (Ghidra hole)* | Gated on `ship+0x2EB` (`IsDestroyBrokenSystems`); walks the `+0x284` list and destroys **each** subsystem. Not a "cascade damage / shield failure path". |
+| 0x006A0E18 | `MultiplayerGame::DeletePlayerHandler` (registered at **0x006A0CA0**) | **Player-leave cleanup**: destroys the departing player's hull, then frees the slot. Not a "player slot reset". |
+| 0x0060BF64 | `swig_ShipClass_DestroySystem` | **Missing from the prior doc.** Python can call `DestroySystem` on *any* subsystem of *any* ship — a live scripting entry point into the lethal path. |
+
+None of the three previously-mysterious sites is a damage cascade. The prior doc's inferred labels ("Ship damage handler, suspected cascade damage" / "MultiplayerGame player slot reset" / "Ship linked-list iteration, cascade?") were all wrong. **OQ1 is closed.**
+
+---
+
+## Opcode 0x14 (DestroyObject) — vestigial
+
+The handler at `0x006A01E0` exists but is **never invoked during MP ship death**: 0/59 sends across the 33.5-minute battle trace, for both self-destruct and combat kills (see [ship-death-lifecycle.md](../networking/ship-death-lifecycle.md)). **OpenBC must not send opcode 0x14 on death.**
+
+For reference, what the dead handler *would* do — the prior doc's rendering of it was wrong in three places, so here it is behaviorally:
+
+> It reads a **single object ID** from the message body (via a stack **TGBufferStream** bound past the opcode byte — *not* a "TGObjectList for multi-object cleanup") and resolves it in the global object registry, accepting it only if it is an ObjectClass (`IsA 0x8003`). The two branches that follow are **mutually exclusive**, not a sequence:
 >
-> [`docs/networking/ship-death-lifecycle.md`](../networking/ship-death-lifecycle.md) (validated leaf #11 earlier this campaign) confirms `0/59` DestroyObject sends across the entire 33.5-min battle trace, across both self-destruct deaths AND combat kills. The prior version of this section claimed "After the explosion sequence completes, the host sends opcode 0x14 (DestroyObject) to remove the object from all clients" — that claim is **wrong**. The wire-format-spec, the stock-trace analysis, and the prior version of this very doc's own "Verified Stock Trace Data" section (`NOT sent: opcode 0x14 (DestroyObject) — zero across both self-destruct and combat kills`) all agree: 0x14 is not part of ship death.
+> - **If the object still belongs to a Set** (the normal case): delegate removal to that **Set's** virtual at `+0x5C`, passing the **object ID** — and stop. Nothing else happens.
+> - **Only for a set-less orphan**: run the object's own `+0x138` cleanup virtual, then its scalar-deleting destructor.
 >
-> The handler at `FUN_006A01E0` is preserved here **for reference only** — to document what the dead-code handler WOULD do if it ever ran. OpenBC implementers should NOT send opcode 0x14 on ship death. Use the OBJECT_EXPLODING (opcode 0x06, factory 0x8129) + scoring (opcode 0x36) + repair-list events sequence instead. See [`docs/networking/ship-death-lifecycle.md`](../networking/ship-death-lifecycle.md) for the correct sequence.
-
-### Reference: dead-handler body at FUN_006A01E0
-
-```c
-void Handler_DestroyObject_0x14(void *param_1)
-{
-    // Read object data from stream
-    int streamResult = FUN_006b8530(param_1, &param_1);
-
-    // Create TGObjectList for multi-object cleanup
-    TGObjectList list;
-    FUN_006cefe0(&list);
-    FUN_006cf180(&list, streamResult + 1, (int)param_1 - 1);
-
-    int objectID = FUN_006cf6a0(&list);
-    int *objectPtr = FUN_00434e00(NULL, objectID);  // Look up object by ID
-
-    if (objectPtr != NULL) {
-        if (objectPtr[8] == NULL) {
-            // No parent set -- direct cleanup
-            int *subsysPtr = FUN_0059fd30(objectPtr);  // Get subsystem
-            if (subsysPtr != NULL) {
-                // Call vtable+0x138: subsystem teardown
-                (*(code **)(*(int*)subsysPtr + 0x138))(1, 0);
-            }
-            // Call vtable+0x00: destructor
-            (*(code **)*objectPtr)(1);
-        } else {
-            // Has parent set -- remove from set
-            // vtable+0x5C: RemoveFromSet
-            (*(code **)(*(int*)objectPtr[8] + 0x5C))(objectID);
-        }
-    }
-
-    // Cleanup list
-    FUN_006cf120(&list);
-}
-```
+> There is no "0x138 teardown → 0x5C RemoveFromSet → destructor" chain, and `objectPtr[8]` is the *containing Set*, not a "parent set" of subsystems.
 
 ---
 
-## All Callers of DoDamageToSelf (FUN_005af5f0) [v5-validated 2026-05-28 — 5 xrefs confirmed]
+## Registration and input binding
 
-There are **5 call sites** for `FUN_005af5f0`, revealing all paths that can trigger the self-destruct damage:
+| Layer | Where | What |
+|---|---|---|
+| Name → code | inside `FUN_0050C8B0` | Binds the function pointer at `0x0050D070` to the name string `"TopWindow::SelfDestructHandler"` (0x008E2354). |
+| Event type → name | inside `FUN_0050CA50` | Binds event type `0x008001DD` in the TopWindow handler table (`0x00987878`) to that name. |
+| Key → event | six keyboard-binding scripts | `WC_CTRL_D` + `KS_KEYDOWN` → `ET_INPUT_SELF_DESTRUCT`, unconditionally, inside `Initialize()`. |
 
-| Call Site | Context | When |
-|-----------|---------|------|
-| 0x0050D132 | `TopWindow__SelfDestructHandler` | Player presses Ctrl+D (local path: SP or MP-host) |
-| 0x006A01D3 | `HostMsgHandler` (opcode 0x13) | Host receives self-destruct request from client |
-| 0x005AFD56 | Ship damage handler (bare code, suspected cascade damage) | Part of cascading damage / shield failure path — see OQ1 |
-| 0x006A0E18 | MultiplayerGame player slot reset (bare code) | Ship destruction during player slot cleanup/respawn — see OQ1 |
-| 0x005B355B | Ship linked-list iteration (bare code) | Loop iterating subsystems, applying damage (cascade?) — see OQ1 |
+`0x00987878` is confirmed as the TopWindow handler table by exclusivity: every `TopWindow::*` handler registers into it, while every `OptionsWindow::*` handler registers into `0x009877A8`.
 
-The first two are the self-destruct initiation paths. The last three are internal engine uses where the same "apply lethal damage via PowerSubsystem" primitive is reused. Call-site addresses confirmed via xref enumeration; semantic context labels for the last three are inferred from caller plate comments and have not been verified by promoting those bare-code sites to functions (see OQ1).
+**The key binding exists in six layout variants** — `DefaultKeyboardBinding.py` and its UK, French, German, Italian and Spanish siblings (all at line 157 except German at 153) — and it really is **Ctrl+D in all six**: `WC_CTRL_D` maps to `KY_D + KY_CTRL` in every layout config, and AZERTY keeps D on D, so there is no layout drift.
 
----
-
-## TopWindow__SelfDestructHandler (0x0050D070) -- Full Reconstruction [v5-validated 2026-05-28]
-
-> **Function CREATED this pass.** Prior to this v5 validation, the body at `0x0050D070` was bare code in Ghidra — no function existed. The archaeology pass created `TopWindow__SelfDestructHandler` (body size 0x0DB = 219 bytes, ending 0x0050D14B). The reconstruction below is verified against the live disassembly.
->
-> **Flag-name caveat**: the variables `g_IsHost` / `g_IsMultiplayer` shown below correspond to the **CURRENT CLAUDE.md labels** at 0x0097FA89 and 0x0097FA8A. Per C3 in the NOTE block at top of doc, those labels are inverted — actual semantics are `0x0097FA89 = GameLive_MP`, `0x0097FA8A = IsHost`. The control-flow logic shown is correct against the binary; only the per-flag names are wrong pending the CLAUDE.md sweep.
-
-Based on the disassembly, here is the complete handler logic:
-
-```c
-void __thiscall TopWindow_SelfDestructHandler(void *this, void *pEvent)
-{
-    // Path 1: Host in multiplayer
-    if (g_IsHost != 0) {
-        if (g_IsMultiplayer != 0) {
-            // Host in MP -- apply damage directly to own ship
-            void *playerShip = FUN_004069b0();  // Get player's ship
-            if (playerShip != NULL) {
-                void *powerSS = *(void**)((int)playerShip + 0x2C4);
-                FUN_005af5f0(playerShip, powerSS);  // DoDamageToSelf
-            }
-        }
-        // else: Host in SP mode -- fall through to SP path
-    }
-
-    // Path 2: Not host (client) AND multiplayer
-    else if (g_IsMultiplayer != 0) {
-        // NETWORK PATH: Send opcode 0x13 to host
-        TGNetwork *network = g_TGWinsockNetwork;  // 0x97fa78
-        if (network != NULL) {
-            TGMessage *msg = AllocAndConstruct_TGMessage(0x40);
-            byte opcode = 0x13;
-            BufferCopy(msg, &opcode, 1);  // Write 1 byte: opcode 0x13
-
-            int hostID = *(int*)(network + 0x20);  // Host connection ID
-            TGNetwork_SendTGMessage(network, hostID, msg, 0);
-        }
-
-        // CallNextHandler
-        CallNextHandler(this, pEvent);
-        return;
-    }
-
-    // Path 3: Single-player (IsHost==0, IsMp==0)
-    else {
-        // Check TestMenuState != 2 and != 3 (guard against certain game states)
-        int clock = *(int*)0x9a09d0;
-        int menuState = *(int*)(clock + 0x8C);
-        if (menuState == 2 || menuState == 3) {
-            // In menu state 2 or 3 -- don't allow self-destruct
-            goto end;
-        }
-
-        // Apply damage locally
-        void *playerShip = FUN_004069b0();
-        if (playerShip != NULL) {
-            void *powerSS = *(void**)((int)playerShip + 0x2C4);
-            FUN_005af5f0(playerShip, powerSS);
-        }
-    }
-
-end:
-    // CallNextHandler
-    CallNextHandler(this, pEvent);
-}
-```
-
-### Three Execution Paths
-
-1. **Single-player** (IsHost=0, IsMp=0): Direct local damage via PowerSubsystem. Gated by TestMenuState != 2/3.
-2. **Multiplayer host** (IsHost=1, IsMp=1): Direct local damage (host is authoritative, no need to send to self).
-3. **Multiplayer client** (IsHost=0, IsMp=1): Sends 1-byte network message (opcode 0x13) to host. Host applies damage on next receive.
+**But the key is not hard-wired.** `MainMenu/KeyboardConfig.py:1250-1251` builds a rebind button for `ET_INPUT_SELF_DESTRUCT` under "Special Controls" — **self-destruct is user-rebindable from the options menu.** The prior doc's flat "Ctrl+D = instant death" framing missed this.
 
 ---
 
-## AI Self-Destruct (PlainAI/SelfDestruct.py)
+## The Python layer
 
-A separate, parallel implementation exists for AI-controlled ships. The `SelfDestruct` AI module at `reference/scripts/AI/PlainAI/SelfDestruct.py` uses a completely different mechanism:
+### `AI/PlainAI/SelfDestruct.py` — the AI self-destruct
 
-```python
-class SelfDestruct(BaseAI.BaseAI):
-    def Update(self):
-        pObject = self.pCodeAI.GetObject()
-        pShip = App.ShipClass_Cast(pObject)
-        if pShip:
-            pHull = pShip.GetHull()
-            if pHull:
-                pShip.DestroySystem(pHull)  # 100% damage to hull
-                bDead = 1
-        if not bDead:
-            pObject.SetDeleteMe(1)  # Fallback: just delete
-```
+A `BaseAI` subclass whose `Update()` casts the AI's object to a ship, fetches its hull, and calls `pShip.DestroySystem(pHull)` — falling back to `SetDeleteMe(1)` if there is no ship. It returns `US_ACTIVE`, and `GetNextUpdateTime` is 1.0s. (The prior doc's transcription omitted the `bDead = 0` initializer, which would have made the rendered code raise a `NameError` on the non-ship path, and dropped the `None` guard that returns `US_DONE`.)
 
-This uses `pShip.DestroySystem(hull)` rather than the PowerSubsystem path. It is used in campaign missions:
-- **E3M4** (Maelstrom Episode 3 Mission 4): `E3M4SelfDestructAI.py` -- T'Awsun ship self-destructs
-- **E3M2**: `ProbeDestructAI.py` -- probe self-destructs
-- **E4M5/E4M6**: `DestructAI.py` -- ships self-destruct
+Note what this means: **the AI path and the player path are the same call.** `pShip.DestroySystem(pHull)` is the SWIG wrapper for `0x005AF5F0` applied to `ship+0x2C4`. There is no second mechanism.
 
----
+Four campaign wrappers register it, all of them identical 10-line factories that create a PlainAI and point it at this same module — the only difference is the display name:
 
-## Python PlayerSelfDestruct (COMMENTED OUT)
+| File | AI name | Used? |
+|---|---|---|
+| `Maelstrom/Episode3/E3M4/E3M4SelfDestructAI.py` | `"SelfDestruct"` | Yes — `E3M4.py`, the ship **T'Awsun** |
+| `Maelstrom/Episode3/E3M2/ProbeDestructAI.py` | `"ProbeDestruct"` | Yes — `E3M2.py`, in `SelfDestructProbe()` |
+| `Maelstrom/Episode4/E4M5/DestructAI.py` | `"Scripted"` | Yes — `E4M5.py`, on four hybrid ships |
+| `Maelstrom/Episode4/E4M6/DestructAI.py` | `"GoBoom"` | **No — dead code.** Zero references anywhere in the corpus. |
 
-`TacticalInterfaceHandlers.py` line 97-123 contains a **commented-out** Python handler:
+(The prior doc's "E4M5/E4M6" attribution should be **E4M5 only**.)
 
-```python
-#def PlayerSelfDestruct(pObject, pEvent):
-#   pShip = MissionLib.GetPlayer()
-#   if (pShip):
-#       pShip.DamageSystem(pShip.GetHull(), pShip.GetHull().GetMaxCondition())
-#
-#   pObject.CallNextHandler(pEvent)
-```
+### `TacticalInterfaceHandlers.py` — the commented-out prototype
 
-This was an earlier prototype that applied hull damage directly. It was superseded by the C++ `TopWindow::SelfDestructHandler` which uses the PowerSubsystem path instead. The key differences:
-- Python version: `DamageSystem(hull, maxCondition)` -- damages hull directly
-- C++ version: `DoDamageToSelf(ship, powerSubsystem)` -- destroys the reactor, which cascades
+Two commented-out regions: the handler-map entry for `ET_INPUT_SELF_DESTRUCT` (line 97), and the `PlayerSelfDestruct` body (lines 118-123, under a banner comment at 109). It fetches the player and calls `DamageSystem(hull, hull.GetMaxCondition())`.
 
-The C++ version is more thorough because destroying the PowerSubsystem triggers cascade failure of all powered subsystems.
+**This is not a superseded, inferior prototype — it is the identical operation.** `DamageSystem(hull, hull->GetMaxCondition(), NULL, 1)` *is* what the C++ handler ends up calling. The prior doc's conclusion that "the C++ version is more thorough because destroying the PowerSubsystem triggers cascade failure of all powered subsystems" is retracted in full: there is no PowerSubsystem, no cascade, and no behavioral difference. The Python version was most likely commented out simply because the feature moved into C++ where it could reach the network path.
 
----
+### Scoring
 
-## Event Registration [v5-validated 2026-05-28]
+`ObjectKilledHandler` (defined in `Multiplayer/Episode/Mission1/Mission1.py:534`, `Mission2.py:682`, `Mission3.py:684`, `Mission5.py:734`) is registered as the `ET_OBJECT_EXPLODING` broadcast handler. In all four:
 
-The SelfDestructHandler is registered in two complementary calls:
+- **Kills** are gated behind `if (iFiringPlayerID != 0)` — so a self-destruct (FiringPlayerID = 0) awards **no kill credit** to anyone.
+- **Deaths** are incremented **unconditionally**, outside that gate — so the death **is** charged to the self-destructing player.
+- Both are flushed via `UpdateScore(iFiringPlayerID, iKills, iKilledPlayerID, iDeaths)`.
 
-**Event-type registration (FUN_0050CA50):**
+Two nuances the prior doc missed. If the exploding object is not a ship, `iKilledPlayerID` is 0, so the death is charged to player ID 0. And `DoKillSubtitle` has a dedicated arm for `iKilledPlayerID != 0 and iFiringPlayerID == 0` that prints the **"Was Killed"** string — that is the player-visible self-destruct/collision message.
 
-```c
-FUN_006d92b0(&DAT_00987878, 0x8001DD, "TopWindow::SelfDestructHandler");
-```
+### Team scoring — Mission5 only (OQ3 closed)
 
-**Name→code binding (FUN_0050C8B0):**
+**Confirmed, and the prior doc's line numbers (797-809) were exactly right — but its path was wrong.** The file is `reference/scripts/Multiplayer/Episode/Mission5/Mission5.py`; there is no `reference/scripts/Mission/Mission5.py`.
 
-```c
-FUN_006da130(&LAB_0050D070, "TopWindow::SelfDestructHandler");
-```
+The branch is the `else` of `if (iFiringPlayerID != 0)`, commented "Self destruct? Collision? Still award a team kill to the defenders if appropriate." So it is triggered **precisely** by `iFiringPlayerID == 0`. It awards **+1 to the Defenders (team 1) only if the killed player's team was Attackers (team 0)**. A *Defender* who self-destructs awards nothing to anyone — asymmetric, matching Mission5's asymmetric attack/defend design.
 
-Where:
-- `0x00987878` = TopWindow event handler table
-- `0x8001DD` = ET_INPUT_SELF_DESTRUCT event type
-- `0x0050D070` = `TopWindow__SelfDestructHandler` (created this pass)
+**And it is unique to Mission5.** Mission2 and Mission3 are *also* team modes carrying the same team-kill dictionaries and the same `iFiringPlayerID != 0` gate — but **neither has the `else` branch.** In a Mission2 or Mission3 team game, a self-destruct or collision death yields **no team kill at all**. That is a genuine shipped inconsistency, and OpenBC should reproduce it per-mission rather than generalizing Mission5's rule.
 
-Keyboard binding (all language variants):
-```python
-App.g_kKeyboardBinding.BindKey(App.WC_CTRL_D, App.TGKeyboardEvent.KS_KEYDOWN,
-                                App.ET_INPUT_SELF_DESTRUCT, 0, 0)
-```
+### Opcode 0x13 is invisible to Python
+
+`SELF_DESTRUCT_REQUEST_MESSAGE` appears exactly once in the 1228-file script corpus — as a SWIG constant re-export in `App.py`. **No script sends or handles it.** The constant is exposed and never used, consistent with 0x13 being an entirely C++ path.
 
 ---
 
-## Scoring Implications
-
-When a ship self-destructs in multiplayer:
-
-1. `FiringPlayerID` = 0 (no attacker, since attacker is NULL)
-2. **No kill credit** awarded to any player (the `iFiringPlayerID != 0` check in scoring handlers)
-3. **Death IS counted** for the self-destructing player (deaths always counted for `iKilledPlayerID`)
-4. **In team mode** (Mission5): If the self-destructing player is an Attacker (team 0), a kill is awarded to the Defending team (team 1) -- see Mission5.py lines 797-809:
-   ```python
-   else:
-       # Self destruct?  Collision?  Still award a team kill
-       if (g_kTeamDictionary.has_key(iKilledPlayerID)):
-           iKilledTeam = g_kTeamDictionary[iKilledPlayerID]
-           if (iKilledTeam == 0):  # Attacking team died
-               # award a kill to the defending team
-               iTeamKills = g_kTeamKillsDictionary.get(1, 0) + 1
-               g_kTeamKillsDictionary[1] = iTeamKills
-   ```
-
----
-
-## Summary: Self-Destruct Pipeline
+## Summary pipeline
 
 ```
-Ctrl+D
-  -> ET_INPUT_SELF_DESTRUCT (0x8001DD)
+Key press (Ctrl+D by default, rebindable)
+  -> ET_INPUT_SELF_DESTRUCT (0x008001DD)
     -> TopWindow::SelfDestructHandler (0x0050D070)
-      -> [if client] Send opcode 0x13 to host
-      -> [if host/SP] DoDamageToSelf(ship, ship+0x2C4)
-        -> DoDamageToSelf_Inner(ship, powerSS, maxHP, NULL, force=1)
-          -> SetCondition(powerSS, 0)
-            -> ET_SUBSYSTEM_HIT (0x0080006B) event
-          -> ShipDeathHandler (0x005AFEA0)
-            -> ET_OBJECT_EXPLODING (0x0080004E) event
-              -> [MP] HostEventHandler -> opcode 0x06 -> "NoMe" group
-              -> [MP] Python ObjectKilledHandler -> SCORE_CHANGE_MESSAGE
-              -> [all] Explosion visuals/sounds (9.5s animation)
-            -> Client returns to spawn menu after explosion timer
-            -> Client sends ObjCreateTeam (0x03) to respawn
-            (NO DestroyObject 0x14, NO server-initiated respawn)
-```
+      -> [MP client]  send 1-byte opcode 0x13 to host, UNRELIABLE
+      -> [MP host]    ShipClass::DestroySystem(ship, ship->hull)
+      -> [offline]    if not paused: same call
 
-Total latency in MP: ~1 network round-trip (client sends 0x13, host processes, state updates propagate on next tick).
+  host: opcode 0x13 -> HostMsgHandler (0x006A01B0)
+    -> GetShipFromPlayerID(TGMessage+0x0C)
+      -> ShipClass::DestroySystem(ship, ship->hull)
+
+  ShipClass::DestroySystem (0x005AF5F0)
+    -> ShipClass::DamageSystem(hull, hull->GetMaxCondition(), NULL, forceKill=1)   (0x005AF4A0)
+       |  guards: god mode / Hurtable / ship Invincible / subsystem Invincible
+       |  can silently no-op or downgrade to "disabled at 1%"
+       -> SetCondition(hull, 0)  -> ET_SUBSYSTEM_HIT (0x0080006B)
+       |                             -> RepairSubsystem -> ET_ADD_TO_REPAIR_LIST (0x008000DF)
+       -> hull->IsCritical()?  YES  -> ShipClass::Die(ship, attacker=NULL)          (0x005AFEA0)
+            |  (re-entrancy guard: bail if LifeTime < FLT_MAX)
+            -> clear target, stop weapons, SetCondition(0) on every weapon subsystem
+            -> Python Effects.ObjectExploding  -> rolls LifeTime in [5.0, 15.0)
+            -> post ET_OBJECT_EXPLODING (0x0080004E):
+                 dest = ship, FiringPlayerID = 0, Lifetime = <the roll>
+                 -> [host] ObjectExplodingHandler (0x006A1240) -> opcode 0x06 -> "NoMe", RELIABLE
+                 -> [client] adopt wire Lifetime, run explosion script
+                 -> Python ObjectKilledHandler -> death counted, no kill credit -> SCORE_CHANGE (0x36)
+
+  LifeTime counts down (0x00592C00); on expiry: splash damage, +0x150 set, LifeTime restored to FLT_MAX
+  Client returns to the spawn menu and initiates respawn itself by sending ObjCreateTeam (0x03).
+  NO opcode 0x14. NO server-initiated respawn.
+```
 
 ---
 
-## Verified Stock Trace Data (2026-02-21)
+## Verified stock trace data (2026-02-21)
 
-Validated against packet traces from stock dedicated server (instrumented with proxy DLL).
+Still valid as an observation — with one reinterpretation.
 
-### ObjectExplodingEvent Field Values
-
-| Field | Value | Notes |
-|-------|-------|-------|
+| Field | Observed | Reading |
+|---|---|---|
 | factory_id | 0x8129 | ObjectExplodingEvent |
 | event_type | 0x0080004E | ET_OBJECT_EXPLODING |
-| source | 0x00000000 (NULL) | No attacker for self-destruct |
-| dest | 0x3FFFFFFF (ship objID) | The dying ship |
-| firing_player | 0 | No kill credit awarded |
-| lifetime | 9.5f | Client plays 9.5-second explosion animation |
+| source | 0 (NULL) | No attacker |
+| dest | ship objID | The dying ship |
+| firing_player | 0 | No kill credit — the expected consequence of `attacker == NULL` |
+| lifetime | 9.5f | ⚠️ **One random sample from [5.0, 15.0), not a constant.** See C8. |
 
-### Complete Opcode Sequence
+Sequence:
 
 ```
-T+0.000  C->S  0x13 HostMsg (self-destruct request, 1 byte, unreliable)
-T+0.004  S->C  0x06 ObjectExplodingEvent (factory 0x8129, lifetime=9.5s)
+T+0.000  C->S  0x13 HostMsg (1 byte, unreliable)
+T+0.004  S->C  0x06 ObjectExplodingEvent (reliable)
 T+0.004  S->C  0x36 SCORE_CHANGE (deaths+1, kills=0)
 T+0.004  S->C  4x 0x06 TGSubsystemEvent (ET_ADD_TO_REPAIR_LIST)
-                PowerReactor, ShieldGenerator, PhaserController, PulseWeapon
-         --- 9.5 seconds: explosion animation plays, StateUpdates continue ---
-         --- 15 debris collision events during explosion (600.0 dmg, all HP=0) ---
-T+9.498  S->C  2x 0x06 TGSubsystemEvent (debris damage to EPS, Repair)
-         --- client returns to spawn menu ---
+         --- explosion plays for the rolled lifetime; StateUpdates continue (the ship is wreckage) ---
+         --- debris collision events during the explosion ---
+         --- client returns to spawn menu, picks a ship, sends ObjCreateTeam (0x03) ---
 ```
 
-### Key Findings
-
-- **4ms latency** from HostMsg (0x13) to server response (ObjectExplodingEvent + SCORE_CHANGE)
-- **9.5 seconds** explosion animation (controlled by ObjectExplodingEvent lifetime field)
-- **StateUpdates continue** both directions during the explosion — the ship exists as wreckage
-- **NOT sent**: opcode 0x29 (Explosion) — this IS sent for combat kills (59/59 in battle trace) but NOT for self-destruct
-- **NOT sent**: opcode 0x14 (DestroyObject) — zero across both self-destruct and combat kills (0/59 in battle trace)
-- **NOT sent**: opcode 0x03 (server-initiated respawn) — the client returns to the spawn menu and initiates respawn by sending ObjCreateTeam when the player picks a new ship
-- **Self-destruct vs combat kill**: Combat kills use 0x29 (Explosion) + server-initiated 0x03 (ObjCreateTeam respawn). Self-destruct uses only ObjectExplodingEvent (0x06) with no 0x29 and no auto-respawn.
+- **4ms** host turnaround from request to response.
+- **NOT sent**: opcode `0x29` (VisibleDamage) — present for combat kills, absent for self-destruct.
+- **NOT sent**: opcode `0x14` (DestroyObject) — zero for *any* death type.
+- **NOT sent**: opcode `0x03` — stock never auto-respawns; all respawns are client-initiated.
 
 ---
 
-## Stock vs OpenBC: Self-Destruct Trace Comparison
+## Stock vs OpenBC
 
-### Pre-PR#34 (2026-02-21): 5 Anomalies
+### Pre-PR#34 (2026-02-21): five anomalies, all since fixed
 
-Side-by-side comparison from instrumented packet traces: stock dedicated server vs OpenBC
-server (pre-PR#34), both running the same client.
+| # | Anomaly | Status |
+|---|---|---|
+| 1 | ObjectExplodingEvent fields wrong (source/dest swapped, lifetime=1.0) | FIXED |
+| 2 | DestroyObject (0x14) sent on death | FIXED — now zero |
+| 3 | Server auto-respawn | FIXED — no server-initiated ObjCreateTeam |
+| 4 | Wrong owner_slot/team in respawn | Moot (no auto-respawn) |
+| 5 | MissionInit totalSlots=1 | FIXED (now maxplayers+1) |
 
-| # | Anomaly | Severity | Description |
-|---|---------|----------|-------------|
-| 1 | ObjectExplodingEvent wrong fields | HIGH | source/dest swapped, lifetime=1.0 instead of 9.5 |
-| 2 | DestroyObject (0x14) sent | HIGH | Ship removed before explosion animation |
-| 3 | Server auto-respawn | HIGH | Server sends ObjCreateTeam, bypassing ship selection |
-| 4 | Wrong owner_slot/team in respawn | MEDIUM | owner_slot=0 (host) instead of client's slot |
-| 5 | MissionInit totalSlots=1 | LOW | Should be maxplayers+1 |
+> [!WARNING]
+> **Anomaly #1's fix is itself now suspect.** It was closed by hardcoding `lifetime = 9.5f`. Per C8, stock BC rolls this value randomly in `[5.0, 15.0)` per death; 9.5 was a sampled trace artifact. OpenBC should replace the constant with a roll. This is cosmetic in the common case but diverges from stock and breaks against mods that preset LifeTime or override the explosion script.
 
-### Post-PR#34 (2026-02-21): All 5 Fixed
+### Remaining issues (OpenBC issue #38)
 
-All 5 anomalies were resolved by OpenBC PR #34 (issue #33). Verified by re-testing
-with the same procedure (connect, spawn, self-destruct, observe) across 6 deaths
-(1 collision kill + 5 self-destructs), 3 ship types (Sovereign, Galaxy, Warbird).
-
-| # | Anomaly | Status | Evidence |
-|---|---------|--------|----------|
-| 1 | ObjectExplodingEvent wrong fields | **FIXED** | All 6 events: source=0, dest=ship_objID, lifetime=9.5f |
-| 2 | DestroyObject (0x14) sent | **FIXED** | Zero 0x14 during any death |
-| 3 | Server auto-respawn after self-destruct | **FIXED** | Zero server-initiated ObjCreateTeam after any self-destruct |
-| 4 | Wrong owner_slot/team in respawn | **FIXED** | Moot — no auto-respawn occurs |
-| 5 | MissionInit totalSlots=1 | **FIXED** | Now 7 (maxplayers=6+1), was 1 |
-
-Post-fix ObjectExplodingEvent wire format matches stock exactly:
-```
-Stock:   06 29 81 00 00 4E 00 80 00 00 00 00 00 FF FF FF 3F 00 00 00 00 00 00 18 41
-OpenBC:  06 29 81 00 00 4E 00 80 00 00 00 00 00 XX XX XX XX 00 00 00 00 00 00 18 41
-         |  |factory 8129|event 0x4E  |source=0   |dest=ship  |killer=0   |life=9.5|
-```
-
-### Post-fix Self-Destruct Sequence
-
-```
-T+0.000  C->S  0x13 HostMsg
-T+0.015  S->C  25x TGSubsystemEvent + ObjectExplodingEvent + SCORE_CHANGE
-         --- client returns to spawn menu, picks new ship ---
-         --- client sends ObjCreateTeam when ready ---
-```
-
-Response latency: stock=4ms, OpenBC=15-32ms (1-2 ticks). Both acceptable.
-
-### Remaining Issues (post-PR#34)
-
-Two issues remain after PR #34, tracked in OpenBC issue #38:
-
-1. **Combat death auto-respawn** (HIGH): PR #34 fixed self-destruct (respawn_timer=0.0f),
-   but all 4 combat death paths still set respawn_timer=5.0f. Stock BC NEVER auto-respawns
-   for ANY death type — all respawns are client-initiated. See
-   [../networking/ship-death-lifecycle.md](../networking/ship-death-lifecycle.md).
-
-2. **Excess TGSubsystemEvents** (MEDIUM): OpenBC sends 18-25 repair events per death
-   (one per subsystem), stock sends 6 (primary subsystems only). Overflows the reliable
-   retransmit queue (16 entries), causing 52 warnings per session.
-
-### Key Correction: Stock Never Auto-Respawns
-
-The earlier version of this document stated that combat kills use server-initiated
-ObjCreateTeam (0x03) respawn. **This was incorrect.** Further analysis of the battle
-trace confirmed that ALL 62 ObjCreateTeam messages are client-initiated relays through
-the server's star topology, not server-originated spawns. Stock BC does not auto-respawn
-for any death type (combat or self-destruct). See
-[../networking/ship-death-lifecycle.md](../networking/ship-death-lifecycle.md) for details.
+1. **Combat-death auto-respawn** (HIGH): self-destruct was fixed (respawn_timer 0.0f) but all four combat-death paths still set 5.0f. Stock never auto-respawns for any death type. See [ship-death-lifecycle.md](../networking/ship-death-lifecycle.md).
+2. **Excess subsystem events** (MEDIUM): OpenBC sends 18-25 repair events per death (one per subsystem); stock sends ~6. This doc now explains why stock's count is small — `ShipClass::Die` zeroes **weapon subsystems only** (`IsA 0x801D`), and `SetCondition` suppresses the event entirely once the ship is dying. OpenBC is almost certainly zeroing *every* subsystem and/or missing the dying-ship suppression clause. **That is the fix.**
 
 ---
 
-## Appendix: Related Event Types
+## Related event types
 
-| Event Type | Name | Role in Self-Destruct |
-|------------|------|----------------------|
-| 0x8001DD | ET_INPUT_SELF_DESTRUCT | Input trigger (keyboard) |
-| 0x0080006B | ET_SUBSYSTEM_HIT | Fired when PowerSubsystem HP changes |
-| 0x0080004E | ET_OBJECT_EXPLODING | Fired when ship dies (triggers scoring + visuals) |
-| 0x00800050 | ET_COLLISION_EFFECT | NOT involved in self-destruct |
-| 0x008000DF | ET_ADD_TO_REPAIR_LIST | NOT involved (damage is instant-lethal) |
+| Event type | Name | Role |
+|---|---|---|
+| `0x008001DD` | ET_INPUT_SELF_DESTRUCT | Input trigger (rebindable; Ctrl+D by default) |
+| `0x0080006B` | ET_SUBSYSTEM_HIT | Fired on **any** sub-max condition write (damage *or* repair); suppressed once the ship is dying |
+| `0x008000DF` | ET_ADD_TO_REPAIR_LIST | **Is** involved — downstream of SUBSYSTEM_HIT via RepairSubsystem (host + GameLive gated) |
+| `0x0080004E` | ET_OBJECT_EXPLODING | Ship death — scoring, replication, visuals |
+| `0x0080004F` | (countdown expiry) | Posted when LifeTime runs out; triggers the death splash damage |
 
 ---
 
-## Open Questions [v5-validated 2026-05-28]
+## Closed questions
 
-**OQ1 — Unpromoted bare-code call sites for FUN_005AF5F0.**
-Three of the five xrefs (`0x005AFD56`, `0x006A0E18`, `0x005B355B`) point at bare code that has not been promoted to a function in Ghidra. The "Ship damage handler", "MultiplayerGame player slot reset", and "Ship linked-list iteration" context labels in the [All Callers](#all-callers-of-dodamagetoself-fun_005af5f0-v5-validated-2026-05-28--5-xrefs-confirmed) table are **inferred from caller plate comments** and have not been verified by re-decompilation. Promoting these three sites to functions and re-decompiling would either confirm or falsify the labels. Out of scope for this self-destruct validation; flagged for a future damage-cascade pass.
+**OQ1 — the three unidentified callers of 0x005AF5F0. CLOSED (2026-07-14).** All six call sites are now identified; see the [callers table](#all-callers-of-shipclassdestroysystem-0x005af5f0--oq1-closed). None is a damage cascade. All three of the prior doc's inferred labels were wrong.
 
-**OQ2 — Is `event+0x28 = 0` for self-destruct really enforced?**
-The asm path for self-destruct (`param_2 = NULL` passed to ShipDeathHandler) hits the `else { ... iVar2+0x28 = 0; ... }` branch at LAB_005B0042. **Trace data corroborates**: 6/6 self-destructs in PR#34 testing had `firing_player=0`. However, the deduction chain from `param_2 == NULL` to `iVar2+0x28 = 0` is non-trivial — if the `param_2 != NULL` branch were ever taken with a stale-but-non-NULL attacker pointer, weapon-attacker fields could leak in. Worth a focused dataflow trace at some future point.
+**OQ2 — is `FiringPlayerID = 0` really enforced for self-destruct? CLOSED (2026-07-14).** Yes. The attribution block in `ShipClass::Die` resolves the attacker by RTTI class; a NULL or unrecognized attacker falls through to `0`. Self-destruct passes NULL. The stale-pointer leak the OQ worried about would require a non-NULL attacker of a *recognized* class, which `DestroySystem` cannot produce — it hardcodes NULL. Separately, MP **clients** always compute 0 locally regardless, and take the authoritative value from the replicated event.
 
-**OQ3 — Mission5 team-kill awarding to opposing team.**
-The doc cites `reference/scripts/Mission/Mission5.py` lines 797-809 ("Self destruct? Collision? Still award a team kill"). This Python-source claim was NOT verified against the script during this v5 pass — the Python source is checked in and the claim is likely true (mission scripts are public and self-explanatory), but flagged for completeness. Verifying would mean reading `reference/scripts/Mission/Mission5.py:797-809` and confirming the team-kill branch fires for `firing_player=0` deaths.
+**OQ3 — the Mission5 team-kill branch. CLOSED (2026-07-14).** Verified. The branch exists, fires precisely on `iFiringPlayerID == 0`, and awards to the Defenders only when the dead player was an Attacker. The prior doc's line numbers were right; its file path was wrong. **New finding:** the branch is absent from Mission2 and Mission3, which are also team modes — a shipped inconsistency.
+
+## Open questions
+
+**OQ4 — the fabricated cross-anchor. CLOSED (2026-07-14).** The prior version of this doc twice cited "power-system.md C1" as the authority for "PowerSubsystem at ship+0x2C4". **`power-system.md` makes no such claim — it never mentions `ship+0x2C4` at all.** The citation was invented, and it was the load-bearing support for the entire (false) reactor-cascade thesis. Meanwhile [hull-subsystem.md](hull-subsystem.md) and [damage-system.md](damage-system.md) *already* had this right, and damage-system.md already stated in plain terms that self-destruct calls `DestroySystem` on the hull because the hull's property is flagged critical. **This doc was the outlier, and it was contradicting its own companion docs.** No sweep is needed; nothing else inherited the error.
+
+> **Methodological note.** A fabricated cite is worse than an uncited claim, because it survives review. This one passed a v5 "validation" pass in 2026-05-28 and was promoted into the evidence block with `confidence: high`. When a claim is cross-anchored, the anchor must be *opened*, not trusted.
+
+**OQ5 — the unnamed destruct routine at ~0x005AFCB0.** The caller at `0x005AFD56` re-runs the same guard set and then destroys the hull, but no SWIG export names it, and it sits in a Ghidra hole immediately before `ApplyDamageAtPoint` (0x005AFD70). Its identity is inferred from its body. Promoting it to a function and finding its callers would settle whether it is a second, script-facing destruct entry point or part of the damage-at-point path.
+
+**OQ6 — torpedo attribution reads `attacker+0x14C`.** In `ShipClass::Die`, an attacker of class `0x8009` (torpedo/projectile) yields `FiringPlayerID = attacker+0x14C` **directly, bypassing the host/client selector** that every other attacker class goes through. But `+0x14C` on a `DamageableObject` is **LifeTime**. Either Torpedo is not a DamageableObject and repurposes that slot as a player ID, or this is a shipped aliasing bug. Given the known "SCORE_CHANGE not sent for weapon kills" issue in CLAUDE.md, this branch is worth a focused pass — it is a plausible root cause.

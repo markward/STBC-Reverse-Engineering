@@ -1,290 +1,298 @@
 > [docs](../README.md) / [gameplay](README.md) / hull-subsystem.md
 
 ---
-title: HullSubsystem (ship+0x2C4) — RE Analysis
+title: HullClass (ship+0x2C4) — RE Analysis
 type: reference + explanation
 audience: re-engineer
-validated: 2026-05-28
-methodology: FUNCTION_DOC_WORKFLOW_V5
+validated: 2026-07-13
+methodology: FUNCTION_DOC_WORKFLOW_V5 (re-audited against reference/decompiled + shipped hardpoint scripts)
 binary:
   name: stbc.exe
   size: 6182400
   base: 0x00400000
-status: verified
+status: partial
 evidence:
-  - claim: "HullSubsystem instance lives at ship+0x2C4 (slot 1 of the ship subsystem named-slot table); set by Ship__SetupProperties case 0x8138 (CT_HULL_PROPERTY)"
+  - claim: "HullClass is a GENERIC damageable-section type, not a hull-only type. HullProperty (0x8138) is used across the shipped hardpoints for Hull, Bridge, Asteroid, Docking Rings, Transmitters, Receivers, Science Module and Cargo Hold. 'The hull' is simply the instance whose property has IsPrimary = 1."
     address: 0x005B3FB0
     function: Ship__SetupProperties
-    completeness: 28.2
-    effective: 41.4
     confidence: high
-    note: "Case 0x8138 allocates 0x88 bytes, calls HullSubsystem_Ctor (currently mis-symbolised PowerSubsystem_Ctor at 0x00560470), writes pointer into param_1+0x2C4. Cross-anchor: subsystem-integrity-hash.md slot 1 + wire-format-spec.md Named Slot Layout."
-  - claim: "Class identity 0x8027 — definitive proof via vtable 0x00892C98 owning the literal strings 'HullClass', '_p_HullClass', 'HullClassPtr' at 0x008E4EC0 / 0x008E4ECC / 0x008E4EDC"
+    note: "MAJOR CORRECTION 2026-07-13. Verified across reference/scripts/ships/Hardpoints/*.py — HullProperty_Create appears ~40x for 'Hull' and dozens more times for other sections. The prior doc's framing ('a typed handle for THE hull, no Hull-specific logic') inverted the relationship."
+  - claim: "The write of the new instance into ship+0x2C4 is CONDITIONAL on property+0x26 (IsPrimary) == 1. Every 0x8138 property produces a HullClass instance and joins the subsystem lists; only the primary one claims the named slot."
+    address: 0x005B3FB0
+    function: Ship__SetupProperties
+    confidence: high
+    note: "SWIG: SubsystemProperty_IsPrimary (0x0063A7A0) / SetPrimary (0x0063AAF0) read/write property+0x26. akira.py sets SetPrimary(1) on Hull and SetPrimary(0) on Bridge."
+  - claim: "Class ID 0x8027, vtable 0x00892C98, instance size 0x88, created by Ship__SetupProperties case 0x8138 via ctor 0x00560470"
+    address: 0x00560470
+    function: HullClass_Ctor
+    confidence: high
+    note: "Corroborated independently by swig_new_HullClass (0x006177C0), which allocates 0x88 and calls the same ctor. Class 0x8027 is registered in the class factory table alongside 0x801B (ShipSubsystem) and 0x8028 (Shields)."
+  - claim: "The 'HullClass' / '_p_HullClass' / 'HullClassPtr' strings are SWIG TYPE-DESCRIPTOR strings reached through the SWIG type tag, NOT vtable slots 9/10/11"
     address: 0x00892C98
     function: null
     confidence: high
-    note: "GetTypeID at 0x00560490 byte-confirmed: `B8 27 80 00 00 C3` (MOV EAX, 0x8027 ; RET). Vtable slots 9/10/11 (GetClassName trio) return the three HullClass-prefixed strings via SWIG class-name convention."
-  - claim: "Instance alloc size 0x88 bytes (136) — matches ShipSubsystem base exactly; HullSubsystem adds NO extension fields"
-    address: 0x005B3FB0
-    function: Ship__SetupProperties
+    note: "CORRECTION of the evidence chain (the identity conclusion survives). ShipSubsystem has no GetClassName trio in its SWIG surface. The prior doc's 'definitive proof via vtable slots 9/10/11' described a mechanism that does not exist."
+  - claim: "IsA chain: 0x8027 -> 0x801B (ShipSubsystem) -> 0x102 (TGEventHandlerObject). DamageableObject is NOT an ancestor."
+    address: 0x00560440
+    function: HullClass_Cast
     confidence: high
-    note: "`PUSH 0x88` before allocator call in case 0x8138. ShipSubsystem base layout from FUN_0056B970 ctor accounts for the entire 0x88 byte range."
-  - claim: "IsA chain: 0x8027 -> 0x801B (ShipSubsystem) -> 0x102 (DamageableObject)"
-    address: 0x005604A0
-    function: HullSubsystem__IsA
-    confidence: high
-    note: "Disasm 0x005604A0..0x005604BC enumerates the 3-step type-ID chain with CMP/JE cascade. Does NOT inherit PoweredSubsystem (Hull is unpowered)."
-  - claim: "HullSubsystem_Ctor at 0x00560470 sets vtable 0x00892C98 only; calls ShipSubsystem base ctor (FUN_0056B970); no additional field init"
+    note: "CORRECTION. 0x102 is TGEventHandlerObject, not DamageableObject. DamageableObject is 0x8007 and sits in the SHIP's hierarchy (DamageableObject -> PhysicsObjectClass -> ObjectClass -> BaseObjectClass), which is disjoint from the subsystem hierarchy. SWIG ancestor comment on every HullClass wrapper: ShipSubsystem -> TGEventHandlerObject -> TGTemplatedAttrObject -> TGAttrObject -> TGObject. reference/scripts/App.py declares class HullClass(ShipSubsystem)."
+  - claim: "Ctor 0x00560470 calls the ShipSubsystem base ctor (0x0056B970) and assigns the vtable. No field init of its own."
     address: 0x00560470
-    function: HullSubsystem_Ctor
-    completeness: 12.5
-    effective: 28.6
+    function: HullClass_Ctor
     confidence: high
-    note: "Currently mis-symbolised in Ghidra DB as `PowerSubsystem_Ctor` — the real PowerSubsystem reactor ctor is `PoweredMaster_Ctor` at 0x00563530 (vtable PTR_FUN_0088A1F0). Body of 0x00560470: parent call -> `*param_1 = 0x00892C98`. That's it."
-  - claim: "Vtable 0x00892C98 inherits WriteState from ShipSubsystem base — slot +0x70 = 0x0056D320 (ShipSubsystem::WriteState)"
-    address: 0x00892D08
-    function: ShipSubsystem__WriteState
+  - claim: "The ShipSubsystem base ctor self-registers the subsystem with the network object registry when a live MP game is running (gate: GameLive && arg==0 && !suppressFlag). Ship__SetupProperties passes 0."
+    address: 0x0056B970
+    function: ShipSubsystem_BaseCtor
     confidence: high
-    note: "Vtable slot +0x70 at offset 0x00892D08 holds the function pointer 0x0056D320. HullSubsystem does NOT override WriteState — it uses the base implementation."
-  - claim: "Wire format: 1 byte condition only (no children, no powered extras). Per-tick payload size = exactly 1 byte"
+    note: "OMISSION in the prior doc. Server-relevant: in a live MP game every subsystem constructed obtains a network registration at construction time."
+  - claim: "maxCondition is NOT an instance field. It lives on the property at property+0x20 and is read via GetMaxCondition (0x0056C310), which defaults to 1.0 when no property is bound."
+    address: 0x0056C310
+    function: ShipSubsystem__GetMaxCondition
+    confidence: high
+    note: "MAJOR CORRECTION. The prior doc's field table put maxCondition at instance+0x34. instance+0x34 is the condition PERCENTAGE (swig_ShipSubsystem_GetConditionPercentage, 0x0060D070). The hardpoint scripts set max condition on the property (e.g. akira.py Hull.SetMaxCondition(9000.0))."
+  - claim: "Wire format is 1 byte: condition_byte = ftol(instance+0x30 / property+0x20 * 255.0)"
     address: 0x0056D320
     function: ShipSubsystem__WriteState
     confidence: high
-    note: "condition_byte = ftol((this+0x30 / this+0x34) * 255.0). Hull has childCount=0xFFFF (invalid sentinel from ctor), so the child-recursion loop runs zero iterations. End marker is vtable[+0xD8] (GetPos no-op)."
-  - claim: "Hull HP at instance+0x30 mirrors ship+0x14C (DamageableObject HP, FLT_MAX undamaged sentinel per leaf #18) — the exact watcher/mirror function is not located this pass"
-    address: 0x0000014C
-    function: null
-    confidence: medium
-    note: "Open question (OQ-1). Cross-anchor: leaf #18 (objnotfound-requestobj-enterset-wire-format.md) documents ship+0x14C as DamageableObject HP slot with FLT_MAX sentinel; the StateUpdate 0x20 wire stream encodes condition byte from instance+0x30. A watcher slot at instance+0x44/+0x48 or a `ProcessDamage` callout is the most likely sync site."
-  - claim: "Hull is a pure ShipSubsystem extension — NO new instance fields beyond the base; only overrides are GetTypeID, IsA, GetClassName trio (slots 9/10/11), and GetSwigClass (slot +0x4C)"
-    address: 0x00892C98
-    function: null
+    note: "CORRECTION of the denominator. Confirmed by the inverse in ReadState: instance+0x30 = byte * (1/255) * GetMaxCondition(). The prior doc's formula (condition / instance+0x34) would evaluate to maxCondition * 255."
+  - claim: "The child-recursion loop is skipped because numChildSubsystems (instance+0x1C) is 0 — NOT because of a 0xFFFF sentinel"
+    address: 0x0056D320
+    function: ShipSubsystem__WriteState
     confidence: high
-    note: "Slot-by-slot vtable diff against ShipSubsystem (0x00892FC4): 8 slots OVERRIDE (dtor, GetTypeID, IsA, GetClassName x3, GetSwigClass, plus 2 misc slots +0x78/+0x7C). Remaining 28 slots INHERITED."
-  - claim: "Pre-v5 doc attribution history: leaf #19 originally had HullSubsystem (correct), power-system C1 'corrected' to PowerSubsystem (Reactor) (wrong), and the cascade-patch propagated the error. This validation pass definitively reverts to HullSubsystem via byte-confirmed vtable strings."
-    address: null
-    function: null
+    note: "CORRECTION. The 0xFFFF values in the ctor sit at +0x28/+0x2A/+0x2C and are an int16[3] damage-grid cell index (-1 = unassigned), unrelated to child counts."
+  - claim: "ShipSubsystem::WriteState is vtable slot +0x70; ReadState is +0x6C; ReadStateWithTime is +0x74; Update is +0x64"
+    address: 0x0056D320
+    function: ShipSubsystem__WriteState
     confidence: high
-    note: "Meta-cascade: see source memo `.claude/agent-memory/game-archaeology-specialist/sensor-hull-subsystem-validation-20260528.md`. The 0x8027 class ID is HullSubsystem (proved by string 'HullClass'); 0x8138 is PowerProperty (script-facing property class returned by getter wrappers); PowerSubsystem reactor (PoweredMaster, class 0x813E) lives at ship+0x2B0 via PoweredMaster_Ctor 0x00563530 with vtable PTR_FUN_0088A1F0."
-  - claim: "Hull is in the ship+0x284 round-robin subsystem list; the StateUpdate flag 0x20 sequencer will visit Hull's slot and emit its 1-byte condition byte"
-    address: 0x005B17F0
-    function: Ship__WriteStateUpdate
+    note: "WriteState recurses into children through their own +0x70, which is self-proving. Update at +0x64 confirmed via swig_ShipSubsystem_Update (0x0060E230). Whether Hull overrides any of these is unverifiable from the corpus (no vtable dumps) but is consistent with the minimal ctor."
+  - claim: "instance+0x30 is AUTHORITATIVE hull HP. There is NO mirror of ship+0x14C. The prior doc's OQ-1 (the 'sync mechanism') was chasing a relationship that does not exist."
+    address: 0x0056C470
+    function: ShipSubsystem__SetCondition
     confidence: high
-    note: "Cross-anchor: stateupdate-subsystem-wire-format.md (round-robin list at ship+0x284), and per-ship-subsystem-wire-format.md (per-ship subsystem catalog). Sender-side gate confirmed in mid #8 stateupdate.md."
-  - claim: "HullSubsystem has NO dedicated per-tick Update method; HP changes flow externally via ProcessDamage -> ship+0x14C -= damage, then the next StateUpdate emits the updated condition byte automatically"
-    address: null
-    function: null
+    note: "MAJOR CORRECTION. ship+0x14C is LifeTime (SWIG SetLifeTime 0x00608F90). SetCondition READS it only as an event gate — suppressing the damage event on an already-exploding ship. That single read is the likely origin of the mirror hypothesis. No write to *(*(ship+0x2C4)+0x30) exists outside SetCondition and ReadState."
+  - claim: "Hull DOES have a live per-tick Update (inherited, vtable +0x64 -> 0x0056BC60), driven off the ship+0x29C update list at ~0.33s intervals with a randomized per-subsystem phase"
+    address: 0x0056BC60
+    function: ShipSubsystem__Update
     confidence: high
-    note: "ShipSubsystem family uses event-driven state changes (ShipSubsystem::SetCondition is called from damage handlers and Repair queue, not from a per-frame Update). Hull just rides the StateUpdate round-robin."
+    note: "MAJOR CORRECTION. The prior doc claimed 'NO dedicated per-tick Update method' and 'never starts a timer'. Update recomputes the condition ratio and combined percentage, notifies both watchers, and does IsDisabled edge-detection, firing event 0x00800072 (disabled) / 0x00800073 (re-enabled). The tick driver is the subsystem update loop at 0x005B0900; instance+0x48 is the time accumulator, seeded with a random phase."
+  - claim: "Hull participates in repair through the normal path: ShipSubsystem::Repair (0x0056BD90) adds points / RepairComplexity (property+0x3C) and writes via SetCondition"
+    address: 0x0056BD90
+    function: ShipSubsystem__Repair
+    confidence: high
+    note: "akira.py sets Hull.SetRepairComplexity(3.0)."
+  - claim: "Ship::AddSubsystem (0x005B3E50) links every subsystem into ship+0x280/0x284/0x288 (count/head/tail — the network round-robin list) AND, unless it is a weapon class, into ship+0x298/0x29C/0x2A0 (the per-tick Update list). Hull is in both."
+    address: 0x005B3E50
+    function: Ship__AddSubsystem
+    confidence: high
+    note: "OMISSION in the prior doc, which knew only about the 0x284 list. The named slot at 0x2C4 is IN ADDITION TO list membership, not instead of it."
+  - claim: "IsCritical is a data flag on the property (property+0x24), not a hull special case. Ship death fires when ANY critical subsystem's condition reaches zero. The Akira also marks its Bridge critical."
+    address: 0x005AF4A0
+    function: ShipClass__DamageSystem
+    confidence: high
+    note: "CORRECTION of framing. 'Hull destroyed => ship dies' is a consequence of the hardpoint script setting SetCritical(1) on the hull, not of any code path that knows about hulls."
+  - claim: "CT_HULL_PROPERTY (0x8138) field set: MaxCondition +0x20, IsCritical +0x24, IsTargetable +0x25, IsPrimary +0x26, Position +0x28..+0x30, RepairComplexity +0x3C, DisabledPercentage +0x40, Radius +0x44"
+    address: 0x0063A630
+    function: SWIG SubsystemProperty block
+    confidence: high
+    note: "All SWIG-verified and all script-settable. CORRECTION: the prior doc's 'fHullFactor / fHullSelectedChooseAlternate / HullProperty floats' do not exist."
+  - claim: "ReadState writes instance+0x30 DIRECTLY, bypassing SetCondition — so on a receiving client the cached ratio at +0x34 is stale and the damage event never fires from the wire. Both are refreshed on the next Update tick."
+    address: 0x0056D2B0
+    function: ShipSubsystem__ReadState
+    confidence: high
+    note: "OMISSION. Materially affects any clean-room client that expects wire-driven condition changes to raise damage events."
 companions:
-  - docs/gameplay/sensor-subsystem.md
   - docs/gameplay/damage-system.md
-  - docs/gameplay/power-system.md
+  - docs/gameplay/repair-system.md
+  - docs/gameplay/shield-system.md
   - docs/protocol/subsystem-integrity-hash.md
   - docs/protocol/stateupdate-subsystem-wire-format.md
   - docs/engine/rtti-class-catalog.md
 supersedes: []
 ---
 
-# HullSubsystem (ship+0x2C4) — Reverse Engineering Analysis
+> [!WARNING]
+> **Rewritten 2026-07-13 after a re-audit against `reference/decompiled/` and the shipped hardpoint scripts.** The previous version got the identity right (class 0x8027 at `ship+0x2C4`) and almost everything structural wrong. Specifically: the instance field table was wrong in most rows; the wire formula's denominator was wrong; the "hull HP mirrors `ship+0x14C`" premise was false (`ship+0x14C` is LifeTime, and there is no mirror); the "no per-tick Update" claim was false (Hull inherits a live one and is ticked ~3×/second); and the class is **not** hull-specific at all.
 
-> [!NOTE]
-> **HullSubsystem at ship+0x2C4** (class 0x8027, NOT PowerSubsystem reactor). Earlier passes mis-attributed this slot — leaf #19 originally had HullSubsystem (correct), `power-system` C1 "corrected" to PowerSubsystem (Reactor) (wrong), and a cascade-patch propagated the error into [docs/protocol/subsystem-integrity-hash.md](../protocol/subsystem-integrity-hash.md). Sensor/hull RE definitively reverted via **byte-confirmed vtable strings "HullClass" / "_p_HullClass" / "HullClassPtr"** owned by vtable 0x00892C98. PowerSubsystem reactor (PoweredMaster, class 0x813E) actually lives at **ship+0x2B0** (a separate slot, ctor at 0x00563530, vtable PTR_FUN_0088A1F0). Hull is a pure ShipSubsystem extension — no new fields beyond base. Wire emits just 1 byte (condition). Hull HP at `instance+0x30` mirrors DamageableObject HP at `ship+0x14C` (FLT_MAX undamaged sentinel per leaf #18). See `.claude/agent-memory/game-archaeology-specialist/sensor-hull-subsystem-validation-20260528.md` for the binary-truth evidence packet.
+# HullClass (ship+0x2C4) — Reverse Engineering Analysis
 
----
+## What this class actually is
 
-## Overview
+`HullClass` (instance class `0x8027`, built from `HullProperty` / `CT_HULL_PROPERTY` `0x8138`) is the engine's **generic plain-damageable-section** subsystem. It is what you instantiate when you want a chunk of ship that has hit points, can be shot, can be repaired, and has no behaviour of its own.
 
-HullSubsystem is the simplest ship subsystem in Bridge Commander. It exists primarily as a typed handle so the engine can:
+Across the shipped hardpoint scripts, `HullProperty_Create` is used for the **Hull** (~40 ships), and also for **Bridge**, **Asteroid**, **Docking Ring 1/2/3**, **Transmitter**, **Receiver**, **Science Module**, and **Cargo Hold**. Every one of those becomes a `HullClass` instance in the ship's subsystem lists.
 
-1. Receive the `CT_HULL_PROPERTY` (hull metadata: ship class definition, fHullFactor, fHullSelectedChooseAlternate, HullProperty floats) and bind it as a `ShipSubsystem` property at `instance+0x3C`.
-2. Participate in the round-robin subsystem list at `ship+0x284` — emitting its 1-byte hull-condition byte in each StateUpdate (flag 0x20).
-3. Provide the per-ship identity `"HullClass"` for SWIG-script reflection (Python code can grab the hull and read its HP without touching the DamageableObject base directly).
+"The hull" is simply the instance whose property carries **`IsPrimary = 1`**. That flag is what causes `Ship::SetupProperties` to write the pointer into the named slot at `ship+0x2C4`; the non-primary `HullClass` instances get created and linked into the lists exactly the same way, they just do not claim the slot.
 
-There is no Hull-specific logic. There is no Hull subsystem method that does anything other than self-identification, save/load, and wire serialization. The hull's actual HP lives at the DamageableObject layer (`ship+0x14C`) and is consumed/modified by `ProcessDamage`, `Repair`, and `Explosion` cascades. HullSubsystem just mirrors that HP into `instance+0x30` for round-robin StateUpdate participation.
+This reframing matters for OpenBC: you are not implementing "the hull", you are implementing a damageable-section type and then designating one instance as primary.
 
----
+## Identity
 
-## Class Identity & Meta-Cascade History
-
-[v5-validated 2026-05-28]
-
-### Definitive proof via vtable strings
-
-| Attribute | Value | Evidence |
+| Attribute | Value | How it is known |
 |---|---|---|
-| Class name | `HullClass` (Totally Games' nomenclature) | vtable slot 9 returns string "HullClass" at 0x008E4EC0 |
-| Class ID | `0x8027` | GetTypeID at 0x00560490 byte-confirmed: `B8 27 80 00 00 C3` |
-| IsA chain | 0x8027 -> 0x801B (ShipSubsystem) -> 0x102 (DamageableObject) | IsA disasm 0x005604A0..0x005604BC |
-| vtable | `0x00892C98` | Owns class-name strings "HullClass" / "_p_HullClass" / "HullClassPtr" at 0x008E4EC0 / EC / EDC |
-| Property type | `0x8138` (CT_HULL_PROPERTY) | Ship__SetupProperties case 0x8138 |
-| Instance alloc size | `0x88` bytes (136) | `PUSH 0x88` before allocator call in case 0x8138 |
-| Ship slot | `ship+0x2C4` | Ship__SetupProperties writes the new instance pointer there |
+| Instance class ID | `0x8027` | Downcast helper at 0x00560440 tests `IsA(0x8027)`; the ID is registered in the class factory table alongside ShipSubsystem (0x801B) and Shields (0x8028). |
+| Property class ID | `0x8138` (`CT_HULL_PROPERTY`) | `Ship::SetupProperties` case value. |
+| vtable | `0x00892C98` | Assigned by the ctor. |
+| Ctor | `0x00560470` | Also reached by `swig_new_HullClass` (0x006177C0), which allocates the same 0x88 bytes. |
+| Instance size | `0x88` (136 bytes) | Allocation size in both construction paths. |
+| Ship slot | `ship+0x2C4` | `swig_ShipClass_GetHull` (0x00609F70) returns this field with the HullClass SWIG type tag. |
+| Script name | `HullClass(ShipSubsystem)` | `reference/scripts/App.py`. |
 
-The three SWIG class-name strings owned by vtable slots 9/10/11 — "HullClass", "_p_HullClass", "HullClassPtr" — are the binary-truth tiebreaker. They prove that vtable 0x00892C98 (and therefore the instance at ship+0x2C4 constructed by ctor 0x00560470) is HullSubsystem and NOT PowerSubsystem.
+**On the evidence chain:** the previous doc claimed the identity was proved by vtable slots 9/10/11 returning the strings `"HullClass"` / `"_p_HullClass"` / `"HullClassPtr"`. That mechanism does not exist — `ShipSubsystem` has no `GetClassName` trio in its SWIG surface. Those strings are SWIG **type-descriptor** strings, reached through the module's type-tag table. The conclusion (0x8027 = HullClass at `ship+0x2C4`) is correct and independently confirmed from the consumer side by `GetHull`; only the stated proof was wrong.
 
-### Meta-cascade history
+**Inheritance:** `0x8027 → 0x801B (ShipSubsystem) → 0x102 (TGEventHandlerObject) → TGTemplatedAttrObject → TGAttrObject → TGObject`. The previous doc labelled `0x102` as `DamageableObject`. It is not. `DamageableObject` is `0x8007` and lives in the **ship's** hierarchy (`DamageableObject → PhysicsObjectClass → ObjectClass → BaseObjectClass`), which is disjoint from the subsystem hierarchy. That mislabel is precisely what produced the bogus "hull mirrors DamageableObject HP" theory in the old doc.
 
-This slot's identity has been re-attributed multiple times in the v5 campaign. Setting the record straight:
+## Construction
 
-| Round | Source | Verdict | Status |
-|---|---|---|---|
-| Pre-v5 | Original docs | "Power Reactor" at ship+0x2C4 | Stale — derived from outdated label |
-| v5 leaf #19 (early) | subsystem-integrity-hash.md initial validation | **HullSubsystem 0x8138** at ship+0x2C4 | Half-right (slot was Hull, but ID was wrong) |
-| v5 power-system C1 cascade | docs/gameplay/power-system.md | "Cascade-correct to PowerSubsystem (Reactor) 0x8027" | **WRONG** — conflated the property class ID (0x8138) with subsystem instance class IDs |
-| v5 sensor/hull validation (this pass) | source memo 2026-05-28 | **HullSubsystem class 0x8027** at ship+0x2C4 | Definitive via vtable strings |
+`Ship::SetupProperties` (0x005B3FB0), case `0x8138`:
 
-The confusion stemmed from two facts being treated as if they referred to the same class:
+1. Allocate 0x88 bytes and run the ctor (0x00560470). The ctor calls the `ShipSubsystem` base ctor (0x0056B970) and assigns the vtable — that is its entire body. No field initialization of its own, no state machine, no power mode. That minimality is genuinely diagnostic: a `PoweredSubsystem` ctor would zero power fields and set a power mode.
+2. Bind the property (virtual slot `+0x60`, SetProperty).
+3. **Only if the property's `IsPrimary` byte (`property+0x26`) is set**, write the instance pointer into `ship+0x2C4`.
+4. `Ship::AddSubsystem` (0x005B3E50) links it into the ship's lists (below).
 
-- **0x8138** = `CT_HULL_PROPERTY` (PROPERTY class ID — the script-facing property type returned by SWIG getter wrappers).
-- **0x8027** = HullSubsystem (instance class ID — the actual class of the runtime subsystem object at ship+0x2C4).
+**A side effect the old doc missed entirely:** the `ShipSubsystem` base ctor **self-registers the subsystem with the network object registry** when a live multiplayer game is running (its gate combines GameLive, a caller-supplied suppression argument that `SetupProperties` passes as 0, and a global suppression flag). Every subsystem constructed during a live MP game therefore obtains a network registration at construction time. This is directly relevant to our `DeferredInitObject` path.
 
-The power-system C1 cascade conflated the property-ID and instance-ID namespaces, propagating a wrong identity into [docs/protocol/subsystem-integrity-hash.md](../protocol/subsystem-integrity-hash.md). The hash function itself was always reading the correct memory — only the human-readable identity column in the slot table was wrong.
+## List membership
 
-PowerSubsystem reactor (`PoweredMaster`, class 0x813E) actually lives at **ship+0x2B0** in a different slot, constructed by `PoweredMaster_Ctor` at 0x00563530 with vtable `PTR_FUN_0088A1F0` (set by Ship__SetupProperties case 0x813E / CT_POWERED_SUBSYSTEM_PROPERTY).
+`Ship::AddSubsystem` puts every constructed subsystem into **two** lists:
 
-### Ctor — currently mis-symbolised in Ghidra DB
-
-The HullSubsystem ctor lives at **0x00560470** but is currently named `PowerSubsystem_Ctor` in the Ghidra DB — a historical misname that should be reverted. Diagnostic shape of the function body:
-
-- Calls `FUN_0056B970` (ShipSubsystem base ctor)
-- Sets `*param_1 = 0x00892C98` (vtable assign)
-- That is the entire body. No field zeroing, no power-mode init, no state-machine.
-
-This minimality is what tipped off the validation: if 0x00560470 were really PowerSubsystem_Ctor, it would zero PoweredSubsystem fields and set powerMode = 2 (like `SensorSubsystem_Ctor` at 0x00566D10 does). It does not. It just sets the vtable. That is HullSubsystem behavior.
-
----
-
-## Field Layout (instance, 0x88 bytes)
-
-[v5-validated 2026-05-28]
-
-HullSubsystem adds **zero new fields** beyond the ShipSubsystem base. Layout (inherited from `FUN_0056B970`):
-
-| Offset | Field | Notes |
+| List | Fields | Contents |
 |---|---|---|
-| +0x00 | vtable ptr = 0x00892C98 | (ctor) |
-| +0x04..+0x1C | Inherited TGObject / DamageableObject base | |
-| +0x14 | childCount | uint16; init = 0xFFFF (invalid sentinel — Hull has no children) |
-| +0x18 | parent ptr | NULL init |
-| +0x20 | childArrayPtr | NULL init |
-| +0x2A | childCapacity | uint16; init = 0xFFFF |
-| +0x2C | childArrayBound | uint16; init = 0xFFFF |
-| **+0x30** | **currentCondition (HP)** | float; init = 1.0 — **mirror of ship+0x14C** |
-| **+0x34** | **maxCondition** | float; init = 1.0 |
-| +0x38 | conditionPct (derived) | float; init = 1.0 |
-| +0x3C | propertyPtr | (set by `SetProperty`) |
-| +0x40 | misc float | init = 0 |
-| +0x44 | bool flag1 | byte; init = 0 |
-| +0x45 | bool flag2 | byte; init = 0 |
-| +0x48 | randPhase | float = `rand() * 0x00892FC0` |
-| +0x4C | randSeedFloat | float = randPhase * 0x00888DBC |
-| +0x64 | pad uint32 | = 0 |
-| +0x68 | small epsilon | uint32 = 0x3A83126F (= 1e-3f) |
-| +0x6C | childSubsystemList head | = 0 init |
-| +0x70 | sceneAttachPtr | = 0 init |
-| +0x78..+0x7C | DAT_0098039C float[5] watchers | 5 timer/state slots |
-| +0x84 | lastReadStateTime | float; init = DAT_009A2880 |
-| +0x88 | end of instance | HullSubsystem has NO extension fields |
+| Network round-robin | `ship+0x280` / `+0x284` / `+0x288` (count / head / tail) | **All** subsystems. This is the list the StateUpdate flag-0x20 sequencer walks. |
+| Per-tick Update | `ship+0x298` / `+0x29C` / `+0x2A0` | All subsystems **except** the weapon classes (which are excluded by an IsA test against eight weapon class IDs). |
 
-The alloc size `0x88` (136) matches the ShipSubsystem base layout + vtable slot exactly. There is no space for Hull-specific data because the engine doesn't need any.
+Hull (class 0x8027) is in **both**. The named slot at `ship+0x2C4` is *in addition to* list membership, not a substitute for it — the previous doc only knew about the `0x284` list, which is why it concluded Hull was a passive rider with no tick.
 
----
+## Instance field layout (0x88 bytes)
 
-## Wire Format (StateUpdate flag 0x20)
+Hull adds **zero fields** beyond the `ShipSubsystem` base — that part of the old doc was right. The layout below is taken from the base ctor (0x0056B970) cross-checked against the SWIG accessors. **The old doc's table was wrong in most rows and should not be used.**
 
-[v5-validated 2026-05-28]
+| Offset | Field | Ctor init |
+|---|---|---|
+| `+0x00` | vtable (`0x00892C98` for Hull) | |
+| `+0x14` | *(unidentified u32)* | 0 |
+| `+0x18` | **propertyPtr** | 0 |
+| `+0x1C` | **numChildSubsystems** (int) | 0 |
+| `+0x20` | child array | 0 |
+| `+0x24` | **parentSubsystem** | 0 |
+| `+0x28`/`+0x2A`/`+0x2C` | **damage-grid cell index**, `int16[3]`, `-1` = unassigned | `0xFFFF` × 3 |
+| **`+0x30`** | **currentCondition — the HP** | 1.0 |
+| **`+0x34`** | **conditionPercentage** (cached ratio, *not* max) | 1.0 |
+| `+0x38` | combinedConditionPercentage | 1.0 |
+| `+0x3C` | lastUpdateLength (float) | 1e-3 |
+| `+0x40` | **parentShip** | 0 |
+| `+0x44` | bInvincible | 0 |
+| `+0x45` | bWasDisabled (edge-detect latch) | 0 |
+| `+0x48` | **update-time accumulator**, seeded with a random phase (`rand()/32767 × 0.33`) | |
+| `+0x4C .. +0x57` | condition watcher (embedded; points at `+0x34`) | |
+| `+0x58 .. +0x63` | combined-percentage watcher (points at `+0x38`) | |
+| `+0x64 .. +0x74` | five attribute-callback handles | sentinel |
+| `+0x78 .. +0x80` | **damagePoint** vec3 — **ship-local model space** | (0,0,0) |
+| `+0x84` | lastReadStateTime | 0 |
+| `+0x88` | *(end of instance)* | |
 
-HullSubsystem emits via **`ShipSubsystem::WriteState`** (vtable slot `+0x70` = `0x0056D320`):
+Three traps in the old table worth calling out:
 
-```
-+0    1 byte    condition_byte = ftol((current_condition / max_condition) * 255.0)
-                Hull's HP byte (0..255, derived from instance+0x30 / instance+0x34)
-```
+- **`+0x34` is not maxCondition.** It is the condition *percentage*, recomputed on every write. Max condition is not an instance field at all — it lives on the **property** at `property+0x20`, read through `GetMaxCondition` (0x0056C310), which returns 1.0 when no property is bound. Hardpoint scripts set it there (the Akira's hull is 9000).
+- **The `0xFFFF` values are not child capacities.** They are an `int16[3]` damage-grid cell index initialized to −1.
+- **`+0x48` is a scheduler phase seed, not a random number.** It staggers each subsystem's update across the 0.33 s tick so they do not all fire on the same frame. The old doc's "randPhase = rand() × 0x00892FC0" read two Ghidra float-literal *addresses* as *values*; the real constants are 0.33 and 1/32767.
 
-That is the entire payload. Per-tick HullSubsystem encoding in StateUpdate flag 0x20 is **exactly 1 byte** — the simplest subsystem on the wire.
+## Where hull HP lives, and the mirror that isn't
 
-Why so simple:
+**`instance+0x30` is the authoritative hull HP.** Full stop. There is no mirror.
 
-- Hull has `childCount = 0xFFFF` (invalid sentinel from the ctor) — so the child-recursion loop in `WriteState` runs zero iterations.
-- Hull is NOT a PoweredSubsystem — there is no `hasPowerData` bit, no powerPctWanted byte to follow.
-- Hull has no per-instance state fields that need replication. HP is the only thing clients care about.
-- The end marker (vtable[+0xD8] GetPos no-op) emits nothing for Hull because Hull inherits the no-op from ShipSubsystem base.
+The old doc asserted that `instance+0x30` mirrored `ship+0x14C` and raised an open question about the sync mechanism. Both the assertion and the question were artefacts of the `0x102 = DamageableObject` mislabel:
 
-In a typical StateUpdate stream (3+ subsystems per tick within the 10-byte budget), HullSubsystem appears as a single byte at its round-robin position.
+- **`ship+0x14C` is LifeTime**, not HP (SWIG `SetLifeTime` / `GetLifeTime`). `DamageableObject::Update` counts it down and detonates the object when it reaches zero.
+- `SetCondition` **reads** `ship+0x14C` exactly once, as an event gate: it raises the subsystem-damaged event only when the parent ship is not already mid-explosion. That single read is almost certainly what the "mirror" was inferred from.
+- No write to the hull instance's condition exists anywhere outside `SetCondition` and the network `ReadState`.
 
----
+**Delete OQ-1 from your mental model.** For OpenBC: hull HP is one field on one subsystem instance, written by one function.
 
-## Hull HP Sync
+### Writers of `instance+0x30`
 
-[v5-validated 2026-05-28]
+| Writer | Address | Notes |
+|---|---|---|
+| `ShipSubsystem::SetCondition` | 0x0056C470 | All gameplay paths — damage, repair, script. Clamps to `GetMaxCondition()`, recomputes `+0x34`, notifies the watcher, raises event `0x0080006B` when below max. |
+| `ShipSubsystem::ReadState` / `ReadStateWithTime` | 0x0056D2B0 / 0x0056D390 | Receiving client only. **Writes `+0x30` directly, bypassing `SetCondition`.** |
 
-Two HP slots exist for the ship's hull:
+That `ReadState` bypass is a real behavioural quirk and the old doc missed it: on a receiving client, a wire-driven condition change leaves the cached ratio at `+0x34` **stale** and raises **no** damage event. Both are only refreshed on the subsystem's next `Update` tick (up to a third of a second later). Any clean-room client that hangs UI or audio off the damage event will silently miss all network-driven damage.
 
-| Slot | Type | Authority | Used For |
-|---|---|---|---|
-| `ship+0x14C` | DamageableObject base float | **Authoritative** — `ProcessDamage` / `Repair` write here directly | The "real" hull HP; FLT_MAX undamaged sentinel per leaf #18 |
-| `HullSubsystem instance+0x30` | ShipSubsystem currentCondition float | Mirror — encoded into the StateUpdate condition byte | What clients see on the wire (after `ftol(./max * 255)`) |
+## Wire format (StateUpdate flag 0x20)
 
-These two values are kept in sync, but the **exact sync mechanism is not located this pass** (see Open Question 1). The most likely candidates:
-
-1. A watcher registration at `HullSubsystem instance+0x44` / `+0x48` / `+0x78..+0x84` (the `DAT_0098039C[5]` block inherited from ShipSubsystem) wires up a mirror callback that fires when `ship+0x14C` changes.
-2. A direct callout inside `ProcessDamage` (damage-system.md) that, after writing `ship+0x14C`, also writes `HullSubsystem instance+0x30` via the named-slot pointer at `ship+0x2C4`.
-
-For practical OpenBC purposes either mechanism works — write the new HP to BOTH slots before the next StateUpdate tick. Stock binary appears to do this consistently because all stock traces show coherent hull-HP bytes in StateUpdate flag 0x20.
-
----
-
-## Update Behavior
-
-[v5-validated 2026-05-28]
-
-HullSubsystem has **NO dedicated per-tick Update method**. ShipSubsystem family uses event-driven state changes (no per-frame loop), so HP changes flow externally:
+Hull emits through the inherited `ShipSubsystem::WriteState` (vtable `+0x70`, implementation 0x0056D320). The payload is **exactly one byte**:
 
 ```
-ProcessDamage (damage-system.md cascade)
-    -> writes to ship+0x14C (DamageableObject HP slot)
-        -> syncs to HullSubsystem instance+0x30 via watcher / direct callout
-            -> next StateUpdate tick (flag 0x20) encodes the new condition byte
-
-Repair queue (repair-system.md)
-    -> writes to ship+0x14C += repair_amount
-        -> same sync path
-            -> StateUpdate encodes the higher condition byte on the next emit
-
-Explosion handler (ship-death-lifecycle.md)
-    -> catastrophic HP zeroing at ship+0x14C
-        -> sync sets HullSubsystem instance+0x30 = 0
-            -> final StateUpdate emits condition byte = 0
+condition_byte = ftol( instance+0x30 / property+0x20 * 255.0 )
+                 i.e.  currentCondition / maxCondition, scaled to 0..255
 ```
 
-Hull is a passive participant in the StateUpdate round-robin — it never schedules its own events, never starts a timer, never decays on its own. It just rides whatever HP value is in `instance+0x30` at the moment the wire encoder visits it.
+The denominator is the **property's** max condition — not `instance+0x34`, as the old doc had it. (Its formula, `condition / instance+0x34`, expands to `maxCondition × 255`, which is not a byte.) The inverse in `ReadState` settles it: the receiver reconstructs condition as `byte × (1/255) × GetMaxCondition()`.
 
----
+Why the payload is one byte:
 
-## OpenBC Implications
+- The **child-recursion loop runs zero iterations because `numChildSubsystems` (`instance+0x1C`) is 0** — not because of a `0xFFFF` sentinel, which the old doc misattributed from the damage-grid field.
+- Hull is not a `PoweredSubsystem`, so there is no power-data bit and no power-percentage byte trailing it.
+- The end marker the old doc mentioned is a call on the **stream** object, not on the subsystem — it emits nothing on Hull's behalf.
 
-Server-side OpenBC implementation notes:
+**Precision:** one byte over max condition. On the Akira's 9000-point hull, the smallest change a client can observe is ~35 points. Both ends use the same encoding, so there is no host/client divergence — just quantization.
 
-- **HullSubsystem MUST appear in the ship+0x284 round-robin subsystem list.** The server's StateUpdate flag 0x20 round-robin will visit Hull's slot and emit `ShipSubsystem::WriteState` — exactly 1 byte (the condition byte).
-- **Mirror the authoritative hull HP into the HullSubsystem instance+0x30.** Whichever slot you treat as authoritative (most OpenBC server designs use `ship.hull_hp` at a single location), copy it to the HullSubsystem's currentCondition field before each StateUpdate tick. Otherwise clients will see stale hull HP bytes.
-- **No power, no children, no events.** Hull is the simplest subsystem in the catalog. Implementation effort is minimal once the round-robin scheduler is correct.
-- **The 1-byte wire format means precision is limited to ~0.4%.** Going from full HP to one-step-down emits a delta of `(max_hp / 255)` on the wire. If your ship's max HP is 100, the smallest visible client-side HP change is ~0.39 HP. Stock binary behavior is identical because both server and client use the same `ftol(./max * 255)` encoding.
-- **Integrity hash for Hull (slot 1) reads `HashBaseSubsystem` against the property — dead in MP per leaf #19.** Modded hull stats do not trigger the kick path in stock multiplayer.
+## Update behaviour
 
----
+The old doc stated Hull "has NO dedicated per-tick Update method… never schedules its own events, never starts a timer." **Hull has no *override*, but it inherits a live one and is ticked.**
 
-## Open Questions
+`ShipSubsystem::Update` (vtable slot `+0x64`, implementation 0x0056BC60) does real work every tick:
 
-- **OQ-1** — Exact watcher/mirror function that syncs `ship+0x14C` -> `HullSubsystem instance+0x30`. The two are clearly kept in sync (stock traces emit consistent hull HP bytes), but the sync site has not been located. Candidates: a watcher slot at instance+0x44/+0x48, or a direct callout inside `ProcessDamage`. Resolving this requires xref-walking everything that writes to `ship+0x14C` and looking for an adjacent write to `*(*(ship + 0x2C4) + 0x30)`.
+1. Recomputes the condition ratio at `+0x34` from condition ÷ max.
+2. Stores the elapsed time at `+0x3C`.
+3. Notifies the condition watcher and recomputes the combined percentage at `+0x38`, notifying its watcher too.
+4. Edge-detects the disabled state against the latch at `+0x45` and fires event **`0x00800072`** (subsystem disabled) or **`0x00800073`** (re-enabled), carrying the combined percentage.
 
----
+"Disabled" means the condition ratio has fallen below the property's `DisabledPercentage` (`property+0x40`). **The Akira's hull sets this to 0.75** — so a hull below 75% raises the disabled event. That is shipped, hull-relevant behaviour that the old doc's "no Update" claim denied outright.
 
-## Related Documents
+The tick driver is the ship's subsystem update loop (0x005B0900). It walks the `ship+0x29C` list, accumulates elapsed time into each subsystem's `+0x48`, and invokes `Update` once the accumulator passes **0.33 seconds** — so Hull ticks roughly three times a second, with a randomized starting phase. (Two named slots, `ship+0x2D0` and `ship+0x2DC`, are special-cased to update every frame; Hull is not one of them.)
 
-- [sensor-subsystem.md](sensor-subsystem.md) — Sibling subsystem (ship+0x2C8); has its own field layout and event handlers (Hull is much simpler).
-- [damage-system.md](damage-system.md) — `ProcessDamage` cascade; writes to ship+0x14C, which propagates to HullSubsystem instance+0x30.
-- [power-system.md](power-system.md) — PowerSubsystem reactor (`PoweredMaster` class 0x813E) at ship+0x2B0; NOT to be confused with HullSubsystem at ship+0x2C4 (the cascade-correction history above documents the prior confusion).
-- [docs/protocol/subsystem-integrity-hash.md](../protocol/subsystem-integrity-hash.md) — Slot 1 (`+0x2C4`) hashes Hull via `HashBaseSubsystem`; dead in MP. Carries cross-cascade history notes referencing this doc's identity verdict.
-- [docs/protocol/stateupdate-subsystem-wire-format.md](../protocol/stateupdate-subsystem-wire-format.md) — Round-robin subsystem encoding; Hull's 1-byte emit is the simplest case.
-- [docs/engine/rtti-class-catalog.md](../engine/rtti-class-catalog.md) — Class IDs 0x8027 (HullSubsystem instance) / 0x8138 (CT_HULL_PROPERTY); the namespace separation that drove the meta-cascade above.
+## Repair
+
+Hull repairs like any other subsystem. `ShipSubsystem::Repair` (0x0056BD90) adds `points / RepairComplexity` to the current condition and writes it through `SetCondition`. `RepairComplexity` lives on the property at `+0x3C`; the Akira's hull sets it to 3.0, so hull repair costs three times the crew-time of a complexity-1.0 system. See [repair-system.md](repair-system.md).
+
+## Death
+
+Hull destruction kills the ship — but **not because any code knows about hulls**. `ShipClass::DamageSystem` (0x005AF4A0) calls the ship's `Destroyed` routine whenever *any* subsystem's condition reaches zero **and** that subsystem's property has `IsCritical` (`property+0x24`) set. The hardpoint scripts set `SetCritical(1)` on the hull. They also set it on other systems — the Akira's Bridge is critical too, with 8000 points.
+
+So "hull → death" is a **data flag**, not a special case. And self-destruct (opcode 0x13) exploits exactly this: the handler simply calls `DestroySystem(ship+0x2C4)`.
+
+## CT_HULL_PROPERTY field set
+
+All SWIG-verified and all settable from the hardpoint script. The old doc's `fHullFactor` / `fHullSelectedChooseAlternate` fields **do not exist**.
+
+| Offset | Field | Akira's Hull |
+|---|---|---|
+| `+0x20` | MaxCondition | 9000.0 |
+| `+0x24` | IsCritical | 1 |
+| `+0x25` | IsTargetable | 1 |
+| `+0x26` | **IsPrimary** — claims the `ship+0x2C4` slot | 1 |
+| `+0x28 .. +0x30` | Position (ship-local) | |
+| `+0x3C` | RepairComplexity | 3.0 |
+| `+0x40` | DisabledPercentage | 0.75 |
+| `+0x44` | Radius | |
+
+## OpenBC implications
+
+- **Implement `HullClass` as a generic damageable section**, then designate one instance primary. Bridges, docking rings and cargo holds all reuse it.
+- **Hull HP is a subsystem condition (`instance+0x30`), clamped against the property's max.** There is no ship-level hull field to keep in sync. Do not build a mirror.
+- **The hull must be in the `ship+0x284` list** (for the StateUpdate round-robin) **and reachable from `ship+0x2C4`** (because the damage collector appends it by direct slot lookup, not by walking the list). See [damage-system.md](damage-system.md).
+- **Tick it.** Hull needs the inherited `Update` at ~0.33 s intervals, or the disabled/re-enabled events never fire and the cached ratio never refreshes after a wire update.
+- **Replicate the `ReadState` bypass carefully.** Stock clients do not raise a damage event on wire-driven condition change. If your client raises one, you will get damage effects that stock never played; if your server assumes the client raised one, you have a desync.
+- **Death is `IsCritical`, not "hull".** Wire the destruction check to the flag, not to the slot.
+- **Integrity hash for slot 1 is dead in multiplayer** (per [subsystem-integrity-hash.md](../protocol/subsystem-integrity-hash.md)) — modded hull stats do not trigger the anti-cheat kick path.
+
+## Related documents
+
+- [damage-system.md](damage-system.md) — the HP pipeline that writes `instance+0x30`; also **rewritten 2026-07-13**
+- [repair-system.md](repair-system.md) — `Repair` → `SetCondition`, and the RepairComplexity divisor
+- [shield-system.md](shield-system.md) — the sibling named slot at `ship+0x2C0`
+- [docs/protocol/stateupdate-subsystem-wire-format.md](../protocol/stateupdate-subsystem-wire-format.md) — the round-robin encoder; **its condition-byte formula needs the same denominator correction**
+- [docs/protocol/subsystem-integrity-hash.md](../protocol/subsystem-integrity-hash.md) — slot 1 hashing; dead in MP
+- [docs/engine/rtti-class-catalog.md](../engine/rtti-class-catalog.md) — class ID namespaces (0x8027 instance vs 0x8138 property)
